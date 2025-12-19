@@ -4,13 +4,17 @@ import { useParams } from 'next/navigation';
 import { usePrescriptionsByProfile } from '@/lib/hooks/usePrescriptionsByProfile';
 import { usePatientProfiles } from '@/lib/hooks/usePatientProfiles';
 import { PatientProfileInfo } from '@/components/patient/PatientProfileInfo';
+import { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Textarea } from '@/components/ui/textarea';
+import { Checkbox } from '@/components/ui/checkbox';
 import { 
-  ArrowLeft, 
+  ChevronLeft, 
   FileText, 
   Calendar, 
   User, 
@@ -21,6 +25,9 @@ import {
   XCircle
 } from 'lucide-react';
 import Link from 'next/link';
+import { medicationPrescriptionApi } from '@/lib/api';
+import { toast } from 'sonner';
+import { MedicationPrescription } from '@/lib/hooks/usePrescriptionsByProfile';
 
 export default function PatientProfilePrescriptionsPage() {
   const params = useParams();
@@ -28,6 +35,10 @@ export default function PatientProfilePrescriptionsPage() {
   
   const { patientProfiles } = usePatientProfiles();
   const { prescriptions, loading, error, refetch } = usePrescriptionsByProfile(patientProfileId);
+  const [feedbackOpenId, setFeedbackOpenId] = useState<string | null>(null);
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackUrgent, setFeedbackUrgent] = useState(false);
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
   
   // Ensure prescriptions is always an array
   const safePrescriptions = Array.isArray(prescriptions) ? prescriptions : [];
@@ -54,6 +65,37 @@ export default function PatientProfilePrescriptionsPage() {
         return <Badge variant="destructive"><XCircle className="h-3 w-3 mr-1" />Đã hủy</Badge>;
       default:
         return <Badge variant="outline">{status}</Badge>;
+    }
+  };
+
+  const handleOpenFeedback = (id: string, existingMessage?: string | null, existingUrgent?: boolean | null) => {
+    setFeedbackOpenId(id);
+    setFeedbackMessage(existingMessage || '');
+    setFeedbackUrgent(Boolean(existingUrgent));
+  };
+
+  const handleSubmitFeedback = async () => {
+    if (!feedbackOpenId) return;
+    if (!feedbackMessage.trim()) {
+      toast.error('Vui lòng nhập nội dung phản hồi');
+      return;
+    }
+    try {
+      setSubmittingFeedback(true);
+      await medicationPrescriptionApi.sendFeedback(feedbackOpenId, {
+        message: feedbackMessage.trim(),
+        isUrgent: feedbackUrgent,
+      });
+      toast.success('Đã gửi phản hồi');
+      setFeedbackOpenId(null);
+      setFeedbackMessage('');
+      setFeedbackUrgent(false);
+      refetch?.();
+    } catch (err) {
+      console.error('Error sending feedback', err);
+      toast.error('Không thể gửi phản hồi');
+    } finally {
+      setSubmittingFeedback(false);
     }
   };
 
@@ -118,7 +160,7 @@ export default function PatientProfilePrescriptionsPage() {
           <div className="flex items-center space-x-4 mb-4">
             <Button asChild variant="outline" size="sm">
               <Link href="/my-patient-profiles">
-                <ArrowLeft className="h-4 w-4 " />
+                <ChevronLeft className="h-4 w-4 " />
               </Link>
             </Button>
           </div>
@@ -162,11 +204,11 @@ export default function PatientProfilePrescriptionsPage() {
                       </CardTitle>
                       <div className="flex items-center space-x-4 mt-2 text-sm text-gray-600">
                         <div className="flex items-center space-x-1">
-                          <User className="h-4 w-4" />
+                          <User className="h-4 w-4 mr-2" />
                           <span>BS. {prescription.doctor.doctorCode} - {prescription.doctor.description}</span>
                         </div>
                         <div className="flex items-center space-x-1">
-                          <Calendar className="h-4 w-4" />
+                          <Calendar className="h-4 w-4 mr-2" />
                           <span>{formatDate(prescription.createdAt)}</span>
                         </div>
                       </div>
@@ -246,6 +288,106 @@ export default function PatientProfilePrescriptionsPage() {
                         </div>
                       ))}
                     </div>
+                  </div>
+
+                  {/* Feedback action */}
+                  <div className="mt-4 flex justify-end">
+                    <Dialog open={feedbackOpenId === prescription.id} onOpenChange={(open) => {
+                      if (!open) {
+                        setFeedbackOpenId(null);
+                        return;
+                      }
+                      const p = prescription as MedicationPrescription & { feedbackMessage?: string | null; feedbackIsUrgent?: boolean | null };
+                      handleOpenFeedback(p.id, p.feedbackMessage, p.feedbackIsUrgent ?? undefined);
+                    }}>
+                      <DialogTrigger asChild>
+                        <Button variant="outline" size="sm">
+                          Phản hồi đơn thuốc
+                        </Button>
+                      </DialogTrigger>
+                      <DialogContent className="max-w-md">
+                        <DialogHeader>
+                          <DialogTitle>Phản hồi đơn thuốc #{prescription.code}</DialogTitle>
+                        </DialogHeader>
+                        <div className="space-y-4">
+                          {/* Hiển thị feedback đã gửi (nếu có) */}
+                          {prescription.feedbackMessage && (
+                            <div className="bg-gray-50 p-3 rounded-lg border">
+                              <div className="flex items-center justify-between mb-2">
+                                <div className="text-sm font-medium text-gray-900">Phản hồi của bạn:</div>
+                                {prescription.feedbackIsUrgent && (
+                                  <Badge variant="destructive" className="text-xs">Khẩn cấp</Badge>
+                                )}
+                              </div>
+                              <div className="text-sm text-gray-700 leading-relaxed">{prescription.feedbackMessage}</div>
+                              {prescription.feedbackAt && (
+                                <div className="text-xs text-gray-500 mt-2">
+                                  {formatDate(prescription.feedbackAt)}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Hiển thị phản hồi của bác sĩ (nếu có) */}
+                          {prescription.feedbackResponseNote && (
+                            <div className="bg-blue-50 p-3 rounded-lg border border-blue-200">
+                              <div className="text-sm font-medium text-blue-900 mb-1">Phản hồi từ bác sĩ:</div>
+                              <div className="text-sm text-blue-800 leading-relaxed">{prescription.feedbackResponseNote}</div>
+                              {prescription.feedbackResponseAt && (
+                                <div className="text-xs text-blue-600 mt-2">
+                                  {formatDate(prescription.feedbackResponseAt)}
+                                </div>
+                              )}
+                              {prescription.feedbackProcessed && (
+                                <Badge variant="outline" className="mt-2 text-xs bg-green-50 text-green-700 border-green-200">
+                                  Đã xử lý
+                                </Badge>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Form gửi feedback mới hoặc chỉnh sửa (nếu chưa có feedback hoặc chưa được xử lý) */}
+                          {(!prescription.feedbackMessage || !prescription.feedbackProcessed) && (
+                            <>
+                              <div className="space-y-2">
+                                <label className="text-sm font-medium">Nội dung</label>
+                                <Textarea
+                                  className="mt-2 min-h-[100px]"
+                                  value={feedbackMessage}
+                                  onChange={(e) => setFeedbackMessage(e.target.value)}
+                                  rows={4}
+                                  placeholder="Nhập phản hồi cho bác sĩ..."
+                                  disabled={!!prescription.feedbackMessage && prescription.feedbackProcessed}
+                                />
+                              </div>
+                              <label className="flex items-center gap-2 text-sm">
+                                <Checkbox
+                                  checked={feedbackUrgent}
+                                  onCheckedChange={(checked) => setFeedbackUrgent(Boolean(checked))}
+                                  disabled={!!prescription.feedbackMessage && prescription.feedbackProcessed}
+                                />
+                                <span>Đánh dấu khẩn cấp</span>
+                              </label>
+                            </>
+                          )}
+
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              variant="outline"
+                              onClick={() => setFeedbackOpenId(null)}
+                              disabled={submittingFeedback}
+                            >
+                              Đóng
+                            </Button>
+                            {(!prescription.feedbackMessage || !prescription.feedbackProcessed) && (
+                              <Button onClick={handleSubmitFeedback} disabled={submittingFeedback}>
+                                {submittingFeedback ? 'Đang gửi...' : prescription.feedbackMessage ? 'Cập nhật phản hồi' : 'Gửi phản hồi'}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      </DialogContent>
+                    </Dialog>
                   </div>
                 </CardContent>
               </Card>

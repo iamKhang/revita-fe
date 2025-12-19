@@ -18,6 +18,8 @@ import {
 	HandHelping,
 	ConciergeBell,
 	Contact,
+	Settings,
+	Backpack,
 } from "lucide-react";
 
 import {
@@ -48,7 +50,7 @@ const getMenuItems = () => {
 			icon: CalendarDays,
 			color: "text-primary",
 			bgColor: "bg-primary/10",
-			roles: ["ADMIN", "DOCTOR"],
+			roles: ["ADMIN", "DOCTOR","TECHNICIAN"],
 		},
 		// {
 		// 	title: "Báo cáo",
@@ -100,6 +102,14 @@ const getMenuItems = () => {
 			roles: ["DOCTOR", "TECHNICIAN"],
 		},
 		{
+			title: "Quản lý lịch hẹn",
+			url: "/appointment-booking",
+			icon: Backpack,
+			color: "text-primary",
+			bgColor: "bg-primary/10",
+			roles: [ "DOCTOR"],
+		},
+		{
 			title: "Màn hình tiếp nhận",
 			url: "/reception",
 			icon: ConciergeBell,
@@ -148,12 +158,20 @@ const getMenuItems = () => {
 			roles: ["ADMIN"],
 		},
 		{
-			title: "Hỗ trợ vào khám",
+			title: "Chekin dịch vụ",
 			url: "/support-serving",
 			icon: HandHelping,
 			color: "text-primary",
 			bgColor: "bg-primary/10",
 			roles: ["RECEPTIONIST"],
+		},
+		{
+			title: "Cấu hình hệ thống",
+			url: "/system-settings",
+			icon: Settings,
+			color: "text-primary",
+			bgColor: "bg-primary/10",
+			roles: ["ADMIN"],
 		},
 		
 	];

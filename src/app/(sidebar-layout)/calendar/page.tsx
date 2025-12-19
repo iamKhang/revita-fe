@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { toast } from 'sonner';
 import { CalendarHeader } from '@/components/calendar/CalendarHeader';
 import { CalendarStats } from '@/components/calendar/CalendarStats';
@@ -14,6 +14,7 @@ import { useAuth, useIsAdmin, useIsDoctor, useIsTechnician } from '@/lib/hooks/u
 import { AdminWorkSessionManager } from '@/components/calendar/AdminWorkSessionManager';
 import { DoctorWorkSessionManager } from '@/components/calendar/DoctorWorkSessionManager';
 import { DoctorAppointmentsPanel } from '@/components/calendar/DoctorAppointmentsPanel';
+import { AdminAppointmentsSheet } from '@/components/calendar/AdminAppointmentsSheet';
 
 export default function CalendarPage() {
   const [showForm, setShowForm] = useState(false);
@@ -25,6 +26,7 @@ export default function CalendarPage() {
   const [, setShowDoctorList] = useState(false);
   // Filtered events from WorkSessionCalendar (for stats)
   const [filteredCalendarEvents, setFilteredCalendarEvents] = useState<CalendarEvent[]>([]);
+  const [showAdminAppointments, setShowAdminAppointments] = useState(false);
 
   // Auth hooks
   const { isLoading: authLoading, user } = useAuth();
@@ -80,6 +82,24 @@ export default function CalendarPage() {
       return filteredEventIds.has(session.id);
     });
   }, [workSessions, filteredCalendarEvents, calendarEvents.length]);
+
+  // Auto-update selectedSession when workSessions change (e.g., after status update)
+  useEffect(() => {
+    if (selectedSession?.id && showDetails) {
+      const updatedSession = workSessions.find(s => s.id === selectedSession.id);
+      if (updatedSession) {
+        // Update if status or other key fields changed
+        if (
+          updatedSession.status !== selectedSession.status ||
+          updatedSession.startTime !== selectedSession.startTime ||
+          updatedSession.endTime !== selectedSession.endTime
+        ) {
+          setSelectedSession(updatedSession);
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workSessions, showDetails]);
 
   // Access control - redirect if no permission
   if (!hasCalendarAccess) {
@@ -170,9 +190,19 @@ export default function CalendarPage() {
   const handleStatusUpdate = async (sessionId: string, status: string) => {
     try {
       await handleUpdateWorkSessionStatus(sessionId, status);
+      // Force a small delay to ensure state updates, then reload to sync with server
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await refreshCalendar();
+      
       toast.success('Cập nhật trạng thái thành công!');
+      // selectedSession will be auto-updated via useEffect when workSessions refreshes
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Có lỗi xảy ra khi cập nhật trạng thái');
+      const message =
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (err as any)?.response?.data?.message ||
+        (err instanceof Error ? err.message : null) ||
+        'Có lỗi xảy ra khi cập nhật trạng thái';
+      toast.error(message);
     }
   };
 
@@ -206,6 +236,7 @@ export default function CalendarPage() {
           onCreateNew={handleCreateNew}
           isAdmin={isAdmin}
           selectedDoctorId={selectedDoctorId}
+          onShowAdminAppointments={() => setShowAdminAppointments(true)}
           onShowDoctorList={() => setShowDoctorList(true)}
         />
 
@@ -282,6 +313,7 @@ export default function CalendarPage() {
         canDelete={true}
         canChangeStatus={isAdmin} // Only admin can change status
         isAdmin={isAdmin}
+        isDoctor={isDoctor}
       />
 
       {/* Admin-specific modals */}
@@ -293,6 +325,10 @@ export default function CalendarPage() {
             onEdit={handleEditSession}
             onDelete={handleDeleteSession}
             loading={loading}
+          />
+          <AdminAppointmentsSheet
+            open={showAdminAppointments}
+            onOpenChange={setShowAdminAppointments}
           />
         </>
       )}

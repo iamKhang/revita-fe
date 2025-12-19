@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
-import { Loader2, CheckCircle, ArrowLeft } from "lucide-react";
+import { Loader2, CheckCircle, ChevronLeft } from "lucide-react";
 import Image from "next/image";
 import { registerApi } from "@/lib/api";
 
@@ -14,6 +14,7 @@ function CompleteRegistrationContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const sessionId = searchParams.get("sessionId") || "";
+  const todayStr = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({
     fullName: "",
     dateOfBirth: "",
@@ -49,12 +50,40 @@ function CompleteRegistrationContent() {
     setLoading(true);
     setError("");
     try {
+      // Validate required fields
+      if (!form.fullName.trim()) {
+        setError("Vui lòng nhập họ và tên");
+        setLoading(false);
+        return;
+      }
+      
+      if (!form.dateOfBirth) {
+        setError("Vui lòng chọn ngày sinh");
+        setLoading(false);
+        return;
+      }
+      if (new Date(form.dateOfBirth) > new Date(todayStr)) {
+        setError("Ngày sinh không được ở tương lai");
+        setLoading(false);
+        return;
+      }
+      
+      if (!form.address.trim()) {
+        setError("Vui lòng nhập địa chỉ");
+        setLoading(false);
+        return;
+      }
+
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const response = await registerApi.complete({
         sessionId,
-        fullName: form.fullName,
+        name: form.fullName,
+        dateOfBirth: form.dateOfBirth,
+        gender: form.gender,
+        address: form.address,
+        citizenId: form.citizenId || undefined,
+        avatar: form.avatar || undefined,
         password: form.password,
-        confirmPassword: form.confirmPassword,
       });
       
       setSuccess(true);
@@ -73,7 +102,7 @@ function CompleteRegistrationContent() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-primary/5 via-white to-primary/10 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-linear-to-br from-primary/5 via-white to-primary/10 flex items-center justify-center p-4">
       <div className="w-full max-w-4xl">
         {/* Header */}
         <div className="text-center mb-8">
@@ -92,7 +121,7 @@ function CompleteRegistrationContent() {
 
         {/* Form Card */}
         <Card className="shadow-2xl border-0 bg-white/90 backdrop-blur-sm overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-primary via-primary/80 to-primary"></div>
+          <div className="absolute top-0 left-0 right-0 h-1 bg-linear-to-r from-primary via-primary/80 to-primary"></div>
 
           <CardHeader className="space-y-1 pb-6 pt-8">
             <CardTitle className="text-2xl font-semibold text-center text-gray-800">Thông tin cá nhân</CardTitle>
@@ -133,6 +162,7 @@ function CompleteRegistrationContent() {
                       name="dateOfBirth"
                       type="date"
                       value={form.dateOfBirth}
+                      max={todayStr}
                       onChange={handleChange}
                       required
                       className="h-12 border-gray-200 focus:border-primary focus:ring-primary/20 transition-all duration-200"
@@ -287,8 +317,7 @@ function CompleteRegistrationContent() {
                 onClick={handleBack}
                 className="inline-flex items-center text-gray-600 hover:text-gray-800 font-medium transition-colors"
               >
-                <ArrowLeft className="w-4 h-4 mr-2" />
-                Quay lại trang đăng ký
+                <ChevronLeft className="w-4 h-4 mr-2" />
               </button>
             </div>
           </CardContent>

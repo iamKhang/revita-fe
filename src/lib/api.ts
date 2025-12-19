@@ -88,10 +88,14 @@ export const registerApi = {
     api.post('/register/resend-otp', data),
   
   complete: (data: { 
-    sessionId: string; 
-    fullName: string; 
-    password: string; 
-    confirmPassword: string;
+    sessionId: string;
+    name: string;
+    dateOfBirth: string;
+    gender: string;
+    address: string;
+    citizenId?: string;
+    avatar?: string;
+    password: string;
   }) =>
     api.post('/register/complete', data),
 };
@@ -612,6 +616,14 @@ export const appointmentBookingApi = {
   // Get appointment by code
   getAppointmentByCode: (code: string) =>
     api.get(`/appointment-booking/appointments/code/${encodeURIComponent(code)}`),
+
+  // Admin: Get all appointments with optional filters
+  getAllAppointments: (params?: { doctorId?: string; date?: string }) =>
+    api.get('/appointment-booking/appointments', { params }),
+
+  // Cancel appointment (doctor/admin)
+  cancelAppointment: (appointmentId: string) =>
+    api.patch(`/appointment-booking/appointments/${appointmentId}/cancel`, {}),
 };
 
 // AI Chatbot API
@@ -730,6 +742,22 @@ export const medicationPrescriptionApi = {
           }
         : undefined,
     }),
+
+  // Send feedback for a prescription (patient or doctor)
+  sendFeedback: (id: string, data: { message: string; isUrgent?: boolean }) =>
+    api.post(`/medication-prescriptions/${id}/feedback`, data),
+
+  // Doctor: get feedback for their prescriptions
+  getMyFeedback: (params?: { date?: string; isUrgent?: boolean }) =>
+    api.get('/medication-prescriptions/feedback/mine', { params }),
+
+  // Admin: get all feedback
+  getAdminFeedback: (params?: { date?: string; isUrgent?: boolean }) =>
+    api.get('/medication-prescriptions/feedback/admin', { params }),
+
+  // Doctor: respond to feedback
+  respondFeedback: (id: string, data: { responseNote: string }) =>
+    api.post(`/medication-prescriptions/${id}/feedback/respond`, data),
 };
 
 // Drug Search API (OpenFDA)

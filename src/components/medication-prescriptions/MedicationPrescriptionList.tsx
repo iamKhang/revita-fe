@@ -7,9 +7,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Textarea } from '@/components/ui/textarea';
+import { Checkbox } from '@/components/ui/checkbox';
 import { medicationPrescriptionApi } from '@/lib/api';
 import { MedicationPrescription, MedicationPrescriptionStatus } from '@/lib/types/medication-prescription';
-import { CalendarDays, FileText, Search, Eye, RefreshCw, Edit, Trash2, Printer } from 'lucide-react';
+import { CalendarDays, FileText, Search, Eye, RefreshCw, Edit, Trash2, Printer, MessageSquare } from 'lucide-react';
 import { format } from 'date-fns';
 import { vi } from 'date-fns/locale';
 import { toast } from 'sonner';
@@ -24,8 +26,15 @@ export function MedicationPrescriptionList({ isDoctor = false }: MedicationPresc
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [feedbackOpenId, setFeedbackOpenId] = useState<string | null>(null);
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackUrgent, setFeedbackUrgent] = useState(false);
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  // Doctor: view and respond to feedback
+  const [viewFeedbackOpenId, setViewFeedbackOpenId] = useState<string | null>(null);
+  const [responseNote, setResponseNote] = useState('');
+  const [submittingResponse, setSubmittingResponse] = useState(false);
 
   useEffect(() => {
     fetchPrescriptions();
@@ -54,6 +63,40 @@ export function MedicationPrescriptionList({ isDoctor = false }: MedicationPresc
     }
   };
 
+  const handleOpenFeedback = (id: string, existingMessage?: string | null, existingUrgent?: boolean | null) => {
+    setFeedbackOpenId(id);
+    setFeedbackMessage(existingMessage || '');
+    setFeedbackUrgent(Boolean(existingUrgent));
+  };
+
+  const handleSubmitFeedback = async () => {
+    if (!feedbackOpenId) return;
+    if (!feedbackMessage.trim()) {
+      toast.error('Vui lòng nhập nội dung phản hồi');
+      return;
+    }
+    try {
+      setSubmittingFeedback(true);
+      const res = await medicationPrescriptionApi.sendFeedback(feedbackOpenId, {
+        message: feedbackMessage.trim(),
+        isUrgent: feedbackUrgent,
+      });
+      const updated = res.data;
+      setPrescriptions(prev =>
+        prev.map(p => (p.id === feedbackOpenId ? { ...p, ...updated } : p))
+      );
+      toast.success('Đã gửi phản hồi');
+      setFeedbackOpenId(null);
+      setFeedbackMessage('');
+      setFeedbackUrgent(false);
+    } catch (error) {
+      console.error('Error sending feedback:', error);
+      toast.error('Không thể gửi phản hồi');
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
+
   const handleUpdateStatus = async (prescriptionId: string, newStatus: MedicationPrescriptionStatus) => {
     try {
       setUpdatingId(prescriptionId);
@@ -73,26 +116,41 @@ export function MedicationPrescriptionList({ isDoctor = false }: MedicationPresc
     }
   };
 
-  const handleDelete = async (prescriptionId: string) => {
-    if (!confirm('Bạn có chắc chắn muốn xóa đơn thuốc này?')) {
+  const handleViewFeedback = (prescription: MedicationPrescription) => {
+    setViewFeedbackOpenId(prescription.id);
+    setResponseNote('');
+  };
+
+  const handleSubmitResponse = async () => {
+    if (!viewFeedbackOpenId || !responseNote.trim()) {
+      toast.error('Vui lòng nhập nội dung phản hồi');
       return;
     }
-
     try {
-      setDeletingId(prescriptionId);
-      await medicationPrescriptionApi.delete(prescriptionId);
+      setSubmittingResponse(true);
+      const res = await medicationPrescriptionApi.respondFeedback(viewFeedbackOpenId, {
+        responseNote: responseNote.trim(),
+      });
+      const updated = res.data?.data || res.data;
       
-      // Remove from local state
-      setPrescriptions(prev => prev.filter(p => p.id !== prescriptionId));
+      // Update local state
+      setPrescriptions(prev =>
+        prev.map(p => (p.id === viewFeedbackOpenId ? { ...p, ...updated } : p))
+      );
       
-      toast.success('Đã xóa đơn thuốc thành công');
-    } catch (error) {
-      console.error('Error deleting prescription:', error);
-      toast.error('Không thể xóa đơn thuốc');
+      toast.success('Đã gửi phản hồi thành công');
+      setViewFeedbackOpenId(null);
+      setResponseNote('');
+    } catch (error: unknown) {
+      console.error('Error responding to feedback:', error);
+      const errorMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Không thể gửi phản hồi';
+      toast.error(errorMessage);
     } finally {
-      setDeletingId(null);
+      setSubmittingResponse(false);
     }
   };
+
+  
 
   const getStatusColor = (status: MedicationPrescriptionStatus) => {
     switch (status) {
@@ -239,7 +297,7 @@ export function MedicationPrescriptionList({ isDoctor = false }: MedicationPresc
                     {prescription.items.length > 0 ? (
                       <div className="space-y-2">
                         {prescription.items.map((item, index) => (
-                          <div key={index} className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-lg p-3">
+                          <div key={index} className="bg-linear-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-lg p-3">
                             <div className="flex items-start justify-between">
                               <div className="flex-1">
                                 <div className="flex items-center gap-2 mb-1">
@@ -339,7 +397,7 @@ export function MedicationPrescriptionList({ isDoctor = false }: MedicationPresc
                           size="sm"
                           onClick={() => handleUpdateStatus(prescription.id, MedicationPrescriptionStatus.CANCELLED)}
                           disabled={updatingId === prescription.id}
-                          className="text-xs text-red-600 border-red-200 hover:bg-red-50"
+                          className="text-xs text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700"
                         >
                           {updatingId === prescription.id ? (
                             <RefreshCw className="h-3 w-3 mr-1 animate-spin" />
@@ -353,6 +411,137 @@ export function MedicationPrescriptionList({ isDoctor = false }: MedicationPresc
 
                     {/* View / Print / Delete Actions */}
                     <div className="flex gap-2">
+                      {isDoctor && prescription.feedbackMessage && (
+                        <Dialog open={viewFeedbackOpenId === prescription.id} onOpenChange={(open) => {
+                          if (!open) {
+                            setViewFeedbackOpenId(null);
+                            setResponseNote('');
+                            return;
+                          }
+                          handleViewFeedback(prescription);
+                        }}>
+                          <DialogTrigger asChild>
+                            <Button variant="outline" size="sm" className={prescription.feedbackIsUrgent ? 'border-red-300 text-red-700 hover:bg-red-50 hover:text-red-700' : ''}>
+                              <MessageSquare className="h-4 w-4 mr-2" />
+                              {prescription.feedbackIsUrgent ? 'Phản hồi khẩn' : 'Xem phản hồi'}
+                              {prescription.feedbackProcessed && (
+                                <Badge variant="outline" className="ml-2 text-xs bg-green-50 text-green-700 border-green-200">Đã xử lý</Badge>
+                              )}
+                            </Button>
+                          </DialogTrigger>
+                          <DialogContent className="max-w-md">
+                            <DialogHeader>
+                              <DialogTitle>Phản hồi đơn thuốc #{prescription.code}</DialogTitle>
+                            </DialogHeader>
+                            <div className="space-y-4">
+                              <div className="bg-gray-50 p-3 rounded border">
+                                <div className="flex items-center justify-between mb-2">
+                                  <div className="text-sm font-medium">Phản hồi từ bệnh nhân:</div>
+                                  {prescription.feedbackIsUrgent && (
+                                    <Badge variant="destructive" className="text-xs">Khẩn cấp</Badge>
+                                  )}
+                                </div>
+                                <div className="text-sm text-gray-700 leading-relaxed">{prescription.feedbackMessage}</div>
+                                {prescription.feedbackAt && (
+                                  <div className="text-xs text-gray-500 mt-2">
+                                    {format(new Date(prescription.feedbackAt), 'dd/MM/yyyy HH:mm', { locale: vi })}
+                                  </div>
+                                )}
+                              </div>
+                              
+                              {prescription.feedbackResponseNote ? (
+                                <div className="bg-blue-50 p-3 rounded border border-blue-200">
+                                  <div className="text-sm font-medium text-blue-900 mb-1">Phản hồi của bạn:</div>
+                                  <div className="text-sm text-blue-800">{prescription.feedbackResponseNote}</div>
+                                  {prescription.feedbackResponseAt && (
+                                    <div className="text-xs text-blue-600 mt-2">
+                                      {format(new Date(prescription.feedbackResponseAt), 'dd/MM/yyyy HH:mm', { locale: vi })}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="space-y-2">
+                                  <label className="text-sm font-medium mb-2">Trả lời phản hồi</label>
+                                  <Textarea
+                                    value={responseNote}
+                                    onChange={(e) => setResponseNote(e.target.value)}
+                                    rows={4}
+                                    placeholder="Nhập phản hồi cho bệnh nhân..."
+                                  />
+                                </div>
+                              )}
+                              
+                              <div className="flex justify-end gap-2">
+                                <Button
+                                  variant="outline"
+                                  onClick={() => {
+                                    setViewFeedbackOpenId(null);
+                                    setResponseNote('');
+                                  }}
+                                  disabled={submittingResponse}
+                                >
+                                  {prescription.feedbackResponseNote ? 'Đóng' : 'Hủy'}
+                                </Button>
+                                {!prescription.feedbackResponseNote && (
+                                  <Button onClick={handleSubmitResponse} disabled={submittingResponse}>
+                                    {submittingResponse ? 'Đang gửi...' : 'Gửi phản hồi'}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          </DialogContent>
+                        </Dialog>
+                      )}
+                      {!isDoctor && (
+                        <Dialog open={feedbackOpenId === prescription.id} onOpenChange={(open) => {
+                          if (!open) {
+                            setFeedbackOpenId(null);
+                            return;
+                          }
+                          handleOpenFeedback(prescription.id, prescription.feedbackMessage, prescription.feedbackIsUrgent ?? undefined);
+                        }}>
+                          <DialogTrigger asChild>
+                            <Button variant="outline" size="sm">
+                              Phản hồi
+                            </Button>
+                          </DialogTrigger>
+                          <DialogContent className="max-w-md">
+                            <DialogHeader>
+                              <DialogTitle>Gửi phản hồi đơn thuốc #{prescription.code}</DialogTitle>
+                            </DialogHeader>
+                            <div className="space-y-4">
+                              <div className="space-y-2">
+                                <label className="text-sm font-medium">Nội dung</label>
+                                <Textarea
+                                  value={feedbackMessage}
+                                  onChange={(e) => setFeedbackMessage(e.target.value)}
+                                  rows={4}
+                                  placeholder="Nhập phản hồi cho bác sĩ..."
+                                />
+                              </div>
+                              <label className="flex items-center gap-2 text-sm">
+                                <Checkbox
+                                  checked={feedbackUrgent}
+                                  onCheckedChange={(checked) => setFeedbackUrgent(Boolean(checked))}
+                                />
+                                <span>Đánh dấu khẩn cấp</span>
+                              </label>
+                              <div className="flex justify-end gap-2">
+                                <Button
+                                  variant="outline"
+                                  onClick={() => setFeedbackOpenId(null)}
+                                  disabled={submittingFeedback}
+                                >
+                                  Hủy
+                                </Button>
+                                <Button onClick={handleSubmitFeedback} disabled={submittingFeedback}>
+                                  {submittingFeedback ? 'Đang gửi...' : 'Gửi phản hồi'}
+                                </Button>
+                              </div>
+                            </div>
+                          </DialogContent>
+                        </Dialog>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"
@@ -507,20 +696,7 @@ export function MedicationPrescriptionList({ isDoctor = false }: MedicationPresc
                       </DialogContent>
                     </Dialog>
                     
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleDelete(prescription.id)}
-                      disabled={deletingId === prescription.id}
-                      className="text-xs text-red-600 border-red-200 hover:bg-red-50"
-                    >
-                      {deletingId === prescription.id ? (
-                        <RefreshCw className="h-3 w-3 mr-1 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3 w-3 mr-1" />
-                      )}
-                      Xóa
-                    </Button>
+                    
                   </div>
                 </div>
               </div>

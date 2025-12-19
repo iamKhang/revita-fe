@@ -20,26 +20,14 @@ import { useAppointmentBookingContext } from '@/lib/contexts/AppointmentBookingC
 import { Appointment } from '@/lib/types/appointment-booking';
 
 const buildAppointmentQrInfo = (appointment: Appointment) => {
-  const descriptors = [
-    { label: 'Mã lịch hẹn', value: appointment.appointmentCode, prefix: 'APT' },
-    { label: 'Hồ sơ bệnh nhân', value: appointment.patientProfileId, prefix: 'PFP' },
-    { label: 'Bác sĩ', value: appointment.doctorId, prefix: 'DOC' },
-    { label: 'Dịch vụ', value: appointment.serviceId, prefix: 'SER' },
-    { label: 'Ngày khám', value: appointment.date, prefix: 'DATE' },
-    { label: 'Khung giờ', value: `${appointment.startTime}-${appointment.endTime}`, prefix: 'TIME' },
-  ].filter(({ value }) => Boolean(value && String(value).trim())) as Array<{
-    label: string;
-    value: string;
-    prefix: string;
-  }>;
-
-  const payload = descriptors
-    .map(({ prefix, value }) => `${prefix}:${String(value).trim()}`)
-    .join('|');
+  // Chỉ hiển thị mã appointment code đơn giản: APT-xxx
+  const payload = appointment.appointmentCode || '';
 
   return {
     payload,
-    descriptors,
+    descriptors: [
+      { label: 'Mã lịch hẹn', value: appointment.appointmentCode, prefix: 'APT' },
+    ],
   };
 };
 
@@ -110,7 +98,7 @@ export function MyAppointments() {
   const getStatusText = (status: string) => {
     switch (status) {
       case 'PENDING':
-        return 'Chờ xác nhận';
+        return 'Đã đặt';
       case 'CONFIRMED':
         return 'Đã xác nhận';
       case 'CANCELLED':
@@ -208,7 +196,7 @@ export function MyAppointments() {
         </Card>
       ) : (
         <>
-          <div className="space-y-4">
+          <div className="space-y-4 ">
             {currentAppointments.map((appointment) => (
               <Card key={appointment.appointmentId} className="hover:shadow-md transition-shadow border border-gray-200">
                 {(() => {
@@ -313,7 +301,6 @@ export function MyAppointments() {
                 className="flex items-center space-x-1"
               >
                 <ChevronLeft className="w-4 h-4" />
-                <span>Trước</span>
               </Button>
               
               <div className="flex items-center space-x-1">
@@ -337,7 +324,6 @@ export function MyAppointments() {
                 disabled={currentPage === totalPages}
                 className="flex items-center space-x-1"
               >
-                <span>Sau</span>
                 <ChevronRight className="w-4 h-4" />
               </Button>
             </div>

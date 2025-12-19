@@ -10,6 +10,7 @@ interface CalendarHeaderProps {
   isAdmin?: boolean;
   selectedDoctorId?: string | null;
   onShowDoctorList?: () => void;
+  onShowAdminAppointments?: () => void;
 }
 
 export function CalendarHeader({ 
@@ -18,19 +19,15 @@ export function CalendarHeader({
   onCreateNew, 
   isAdmin = false, 
   selectedDoctorId,
+  onShowAdminAppointments,
 }: CalendarHeaderProps) {
   return (
     <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
       <div className="space-y-1">
         <h1 className="text-3xl font-bold tracking-tight text-[#35b8cf]">
-          Lịch làm việc
+          Quản lý lịch làm việc
         </h1>
-        <p className="text-gray-600">
-          {isAdmin 
-            ? 'Quản lý lịch làm việc cho tất cả bác sĩ và kỹ thuật viên'
-            : 'Quản lý và đăng ký lịch làm việc'
-          }
-        </p>
+        
         {isAdmin && selectedDoctorId && (
           <p className="text-sm text-[#35b8cf] font-medium">
             Đang xem lịch của bác sĩ đã chọn
@@ -39,6 +36,16 @@ export function CalendarHeader({
       </div>
       
       <div className="flex items-center gap-3">
+        {isAdmin && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onShowAdminAppointments}
+            className="border-gray-300"
+          >
+            Lịch đã đặt
+          </Button>
+        )}
         <Button
           variant="outline"
           size="sm"

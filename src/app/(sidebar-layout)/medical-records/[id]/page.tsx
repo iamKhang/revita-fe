@@ -1,12 +1,12 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useRouter, useParams } from 'next/navigation';
+import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { 
-  ArrowLeft, 
+  ChevronLeft, 
   Edit, 
   FileText,
   ClipboardList,
@@ -16,6 +16,8 @@ import {
   AlertCircle,
   Eye,
   History,
+  Image as ImageIcon,
+  File,
 } from 'lucide-react';
 import { MedicalRecord, Template, MedicalRecordStatus, CreateMedicalRecordDto } from '@/lib/types/medical-record';
 import { medicalRecordService } from '@/lib/services/medical-record.service';
@@ -28,6 +30,9 @@ import { MedicalRecordAttachments } from '@/components/medical-records/MedicalRe
 import { MedicalRecordPrescriptions } from '@/components/medical-records/MedicalRecordPrescriptions';
 import { Doctor } from '@/lib/types/user';
 import { Badge } from '@/components/ui/badge';
+import { CreatePrescriptionDialog } from '@/components/service-processing/CreatePrescriptionDialog';
+import { PrescriptionService as ServiceProcessingPrescriptionService } from '@/lib/types/service-processing';
+import { FilePreviewDialog } from '@/components/common/FilePreviewDialog';
 
 interface DoctorData {
   id: string;
@@ -49,11 +54,11 @@ interface PatientProfileData {
 }
 
 interface PrescriptionService {
+  id?: string;
   prescriptionId: string;
   serviceId: string;
   status: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  results: any[];
+  results: string[];
   order: number;
   note: string | null;
   service: {
@@ -62,6 +67,38 @@ interface PrescriptionService {
     name: string;
     description: string;
   };
+  // Danh sách các phiếu chỉ định con (issuedPrescriptions)
+  issuedPrescriptions?: Array<{
+    id: string;
+    prescriptionCode: string;
+    status: string;
+    note: string | null;
+    services: Array<{
+      id?: string;
+      prescriptionId: string;
+      serviceId: string;
+      status: string;
+      results: string[];
+      order: number;
+      note: string | null;
+      service: {
+        id: string;
+        serviceCode: string;
+        name: string;
+        description: string;
+      };
+    }>;
+    patientProfile?: {
+      id: string;
+      name: string;
+      dateOfBirth?: string;
+      gender?: string;
+    };
+    doctor?: {
+      id: string;
+      name?: string;
+    };
+  }>;
 }
 
 interface Prescription {
@@ -73,10 +110,20 @@ interface Prescription {
   status: string;
   medicalRecordId: string;
   services: PrescriptionService[];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  patientProfile?: any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  doctor?: any;
+    patientProfile?: {
+      id: string;
+      name: string;
+      dateOfBirth?: string;
+      gender?: string;
+      profileCode?: string;
+      phone?: string;
+      address?: string;
+    };
+    doctor?: {
+      id: string;
+      name?: string;
+      position?: string;
+    };
 }
 
 interface MedicalRecordHistory {
@@ -92,6 +139,7 @@ type MedicalRecordWithHistory = MedicalRecord & { histories?: MedicalRecordHisto
 export default function MedicalRecordDetailPage() {
   const router = useRouter();
   const params = useParams();
+  const searchParams = useSearchParams();
   const recordId = params.id as string;
 
   const [medicalRecord, setMedicalRecord] = useState<MedicalRecordWithHistory | null>(null);
@@ -107,6 +155,26 @@ export default function MedicalRecordDetailPage() {
   const [selectedPrescription, setSelectedPrescription] = useState<Prescription | null>(null);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [isHistoryDialogOpen, setIsHistoryDialogOpen] = useState(false);
+  const [createPrescriptionDialogOpen, setCreatePrescriptionDialogOpen] = useState(false);
+  type ServiceWithPrescription = ServiceProcessingPrescriptionService & { 
+    prescription?: { 
+      id: string; 
+      prescriptionCode: string; 
+      status: string; 
+      patientProfile: { 
+        id: string; 
+        name: string; 
+        dateOfBirth: string; 
+        gender: string 
+      } 
+    } 
+  };
+  const [selectedServiceForPrescription, setSelectedServiceForPrescription] = useState<ServiceWithPrescription | null>(null);
+  
+  // File preview states
+  const [previewFileUrl, setPreviewFileUrl] = useState<string | null>(null);
+  const [previewFileName, setPreviewFileName] = useState<string | null>(null);
+  const [isPreviewDialogOpen, setIsPreviewDialogOpen] = useState(false);
 
   // Load prescriptions for this medical record
   const loadPrescriptions = async () => {
@@ -293,7 +361,18 @@ export default function MedicalRecordDetailPage() {
   };
 
   const handleBack = () => {
-    router.push('/medical-records');
+    // Check if there's a returnTo query param
+    const returnTo = searchParams.get('returnTo');
+    if (returnTo) {
+      router.push(returnTo);
+    } else {
+      // Try to go back in history, fallback to /medical-records
+      if (window.history.length > 1) {
+        router.back();
+      } else {
+        router.push('/medical-records');
+      }
+    }
   };
 
   const getStatusColor = (status: string) => {
@@ -492,17 +571,19 @@ export default function MedicalRecordDetailPage() {
           {
             table: {
               headerRows: 1,
-              widths: [28, 120, '*'],
+              widths: [28, 100, '*', 150],
               body: [
                 [
                   { text: '#', style: 'tableHeader', alignment: 'center' },
                   { text: 'Mã dịch vụ', style: 'tableHeader' },
-                  { text: 'Tên dịch vụ', style: 'tableHeader' }
+                  { text: 'Tên dịch vụ', style: 'tableHeader' },
+                  { text: 'Ghi chú', style: 'tableHeader' }
                 ],
                 ...prescription.services.map((s) => [
                   { text: String(s.order), alignment: 'center', fontSize: 10 },
                   { text: s.service?.serviceCode || '—', fontSize: 10 },
-                  { text: s.service?.name || '—', fontSize: 10 }
+                  { text: s.service?.name || '—', fontSize: 10 },
+                  { text: s.note || '—', fontSize: 10 }
                 ])
               ]
             },
@@ -537,8 +618,7 @@ export default function MedicalRecordDetailPage() {
           value: { fontSize: 11, color: '#111827' }
         },
         defaultStyle: { fontSize: 11, color: '#111827' }
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      } as any;
+      } as Parameters<typeof pdfMake.createPdf>[0];
 
       const pdfDoc = pdfMake.createPdf(docDefinition);
       pdfDoc.download(`Phieu-chi-dinh-${prescription.prescriptionCode}.pdf`);
@@ -580,7 +660,7 @@ export default function MedicalRecordDetailPage() {
               Bệnh án bạn đang tìm kiếm không tồn tại hoặc đã bị xóa.
             </p>
             <Button onClick={handleBack} className="flex items-center gap-2">
-              <ArrowLeft className="h-4 w-4" />
+              <ChevronLeft className="h-4 w-4" />
             </Button>
           </CardContent>
         </Card>
@@ -600,7 +680,7 @@ export default function MedicalRecordDetailPage() {
               onClick={handleBack}
               className="flex items-center gap-2 text-sm"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ChevronLeft className="h-4 w-4" />
             </Button>
             <div className="h-5 w-px bg-gray-300" />
             <div className="flex-1">
@@ -650,116 +730,6 @@ export default function MedicalRecordDetailPage() {
 
         {/* Right Column - Prescriptions & Attachments */}
         <div className="lg:col-span-1 space-y-6">
-        <Card className="border-l border-l-orange-500">
-            <CardHeader className="">
-              <CardTitle className="flex items-center gap-2 text-lg text-orange-700">
-                <ClipboardList className="h-5 w-5 text-orange-600" />
-                Phiếu chỉ định dịch vụ ({prescriptions.length})
-              </CardTitle>
-            
-            </CardHeader>
-            <CardContent>
-              {isLoadingPrescriptions ? (
-                <div className="text-center py-8">
-                  <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-orange-600 mx-auto"></div>
-                  <p className="text-sm text-gray-500 mt-2">Đang tải...</p>
-                </div>
-              ) : prescriptions.length === 0 ? (
-                <div className="text-center py-8 text-gray-500">
-                  <ClipboardList className="h-12 w-12 mx-auto mb-3 text-gray-300" />
-                  <p className="text-sm">Chưa có phiếu chỉ định nào</p>
-                  <p className="text-xs mt-1">Tạo phiếu chỉ định từ trang chỉnh sửa</p>
-                </div>
-              ) : (
-                <div className="space-y-4 max-h-96 overflow-y-auto">
-                  {prescriptions.map((prescription) => (
-                    <div
-                      key={prescription.id}
-                      className="border border-gray-200 rounded-lg p-4 hover:bg-gray-50 transition-colors"
-                    >
-                      {/* Prescription Header */}
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-2">
-                          {getStatusIcon(prescription.status)}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <p className="text-xs text-gray-500 mr-2">
-                            {prescription.prescriptionCode}
-                          </p>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="text-xs"
-                            onClick={() => {
-                              setSelectedPrescription(prescription);
-                              setIsPrescriptionDialogOpen(true);
-                            }}
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="text-xs"
-                            onClick={() => downloadServicePrescriptionPdf(prescription)}
-                            disabled={downloadingPdfId === prescription.id}
-                          >
-                            {downloadingPdfId === prescription.id ? 'Đang tạo...' : 'Tải PDF'}
-                          </Button>
-                        </div>
-                      </div>
-
-                      {/* Services List */}
-                      <div className="space-y-2">
-                        <h4 className="font-medium text-sm text-gray-900">
-                          Dịch vụ ({prescription.services.length})
-                        </h4>
-                        {prescription.services.map((service) => (
-                          <div
-                            key={service.serviceId}
-                            className="flex items-center gap-3 p-2 bg-gray-50 rounded border"
-                          >
-                            <Badge variant="outline" className="text-xs">
-                              {service.order}
-                            </Badge>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-sm font-medium text-gray-900 truncate">
-                                {service.service.name}
-                              </p>
-                              <p className="text-xs text-gray-600">
-                                {service.service.serviceCode}
-                              </p>
-                            </div>
-                            <Badge
-                              className={`${getStatusColor(service.status)} text-xs`}
-                            >
-                              {getStatusText(service.status, service.order, prescription.services)}
-                            </Badge>
-                          </div>
-                        ))}
-                      </div>
-
-                      {/* Note */}
-                      {prescription.note && (
-                        <div className="mt-3 pt-3 border-t border-gray-100">
-                          <p className="text-xs text-gray-600">
-                            <span className="font-medium">Ghi chú:</span> {prescription.note}
-                          </p>
-                        </div>
-                      )}
-
-                      {/* Created Date */}
-                      <div className="mt-3 pt-3 border-t border-gray-100">
-                        <p className="text-xs text-gray-500">
-                          Tạo lúc: {new Date().toLocaleDateString('vi-VN')}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
           {/* Medical Prescriptions Section */}
           <Card className="border-l border-l-blue-500 p-0">
           
@@ -798,6 +768,329 @@ export default function MedicalRecordDetailPage() {
             </Card>
           )}
         </div>
+      </div>
+
+      {/* Service Prescriptions List - Full Width Below Medical Record Form */}
+      <div className="mt-6">
+        <Card className="border-l-4 border-l-orange-500">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg text-orange-700">
+              <ClipboardList className="h-5 w-5 text-orange-600" />
+              Phiếu chỉ định dịch vụ ({prescriptions.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {isLoadingPrescriptions ? (
+              <div className="text-center py-8">
+                <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-orange-600 mx-auto"></div>
+                <p className="text-sm text-gray-500 mt-2">Đang tải...</p>
+              </div>
+            ) : prescriptions.length === 0 ? (
+              <div className="text-center py-8 text-gray-500">
+                <ClipboardList className="h-12 w-12 mx-auto mb-3 text-gray-300" />
+                <p className="text-sm">Chưa có phiếu chỉ định nào</p>
+                <p className="text-xs mt-1">Tạo phiếu chỉ định từ trang chỉnh sửa</p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {prescriptions.map((prescription) => (
+                  <div
+                    key={prescription.id}
+                    className="border border-gray-200 rounded-lg p-4 hover:bg-gray-50 transition-colors"
+                  >
+                    {/* Prescription Header */}
+                    <div className="flex items-center justify-between mb-3">
+                      <div className="flex items-center gap-2">
+                        {getStatusIcon(prescription.status)}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <p className="text-xs text-gray-500 mr-2">
+                          {prescription.prescriptionCode}
+                        </p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="text-xs"
+                          onClick={() => {
+                            setSelectedPrescription(prescription);
+                            setIsPrescriptionDialogOpen(true);
+                          }}
+                        >
+                          <Eye className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="text-xs"
+                          onClick={() => downloadServicePrescriptionPdf(prescription)}
+                          disabled={downloadingPdfId === prescription.id}
+                        >
+                          {downloadingPdfId === prescription.id ? 'Đang tạo...' : 'Tải PDF'}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Services List */}
+                    <div className="space-y-2">
+                      <h4 className="font-medium text-sm text-gray-900">
+                        Dịch vụ ({prescription.services.length})
+                      </h4>
+                      {prescription.services.map((service) => (
+                        <div
+                          key={service.serviceId}
+                          className="space-y-2"
+                        >
+                          <div className="flex items-center gap-3 p-2 bg-gray-50 rounded border">
+                            <Badge variant="outline" className="text-xs">
+                              {service.order}
+                            </Badge>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm font-medium text-gray-900 truncate">
+                                {service.service.name}
+                              </p>
+                              <p className="text-xs text-gray-600">
+                                {service.service.serviceCode}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Badge
+                                className={`${getStatusColor(service.status)} text-xs`}
+                              >
+                                {getStatusText(service.status, service.order, prescription.services)}
+                              </Badge>
+                              {/* Button to create new prescription for this service */}
+                              {(service.status === 'NOT_STARTED' || service.status === 'WAITING' || service.status === 'SERVING' || service.status === 'PENDING') && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="text-xs border-blue-300 text-blue-700 hover:bg-blue-50 h-6 px-2"
+                                  onClick={() => {
+                                    // Convert PrescriptionService to ServiceProcessingPrescriptionService format
+                                    const serviceForDialog = {
+                                      id: undefined, // May not have id in this context
+                                      prescriptionId: service.prescriptionId,
+                                      serviceId: service.serviceId,
+                                      service: {
+                                        id: service.service.id,
+                                        serviceCode: service.service.serviceCode,
+                                        name: service.service.name,
+                                        price: 0,
+                                        description: service.service.description || '',
+                                        timePerPatient: 0
+                                      },
+                                      status: service.status as ServiceProcessingPrescriptionService['status'],
+                                      order: service.order,
+                                      note: service.note,
+                                      startedAt: null,
+                                      completedAt: null,
+                                      results: service.results || [],
+                                      prescription: {
+                                        id: prescription.id,
+                                        prescriptionCode: prescription.prescriptionCode,
+                                        status: prescription.status,
+                                        patientProfile: prescription.patientProfile || {
+                                          id: prescription.patientProfileId,
+                                          name: patientProfile?.name || 'N/A',
+                                          dateOfBirth: '',
+                                          gender: 'OTHER'
+                                        }
+                                      }
+                                    } as ServiceProcessingPrescriptionService & { prescription: { id: string; prescriptionCode: string; status: string; patientProfile: { id: string; name: string; dateOfBirth: string; gender: string } } };
+                                    setSelectedServiceForPrescription(serviceForDialog as ServiceProcessingPrescriptionService & { prescription: { id: string; prescriptionCode: string; status: string; patientProfile: { id: string; name: string; dateOfBirth: string; gender: string } } });
+                                    setCreatePrescriptionDialogOpen(true);
+                                  }}
+                                >
+                                  <FileText className="h-3 w-3" />
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                          
+                          {/* Hiển thị kết quả và note nếu service đã Complete */}
+                          {service.status === 'COMPLETED' && (service.results.length > 0 || service.note) && (
+                            <div className="ml-8 p-3 bg-green-50 border border-green-200 rounded-lg">
+                              {service.note && (
+                                <div className="mb-2">
+                                  <p className="text-xs font-medium text-green-900 mb-1">Ghi chú:</p>
+                                  <p className="text-xs text-green-800">{service.note}</p>
+                                </div>
+                              )}
+                              {service.results.length > 0 && (
+                                <div>
+                                  <p className="text-xs font-medium text-green-900 mb-2">Kết quả ({service.results.length}):</p>
+                                  <div className="flex flex-wrap gap-3">
+                                    {service.results.map((result, idx) => {
+                                      const fileName = result.split('/').pop() || `Kết quả ${idx + 1}`;
+                                      const extension = fileName.split('.').pop()?.toLowerCase() || '';
+                                      const getFileIcon = () => {
+                                        if (['pdf'].includes(extension)) {
+                                          return <FileText className="h-6 w-6 text-red-500" />;
+                                        }
+                                        if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].includes(extension)) {
+                                          return <ImageIcon className="h-6 w-6 text-green-500" />;
+                                        }
+                                        if (['doc', 'docx'].includes(extension)) {
+                                          return <FileText className="h-6 w-6 text-blue-500" />;
+                                        }
+                                        if (['xls', 'xlsx'].includes(extension)) {
+                                          return <FileText className="h-6 w-6 text-green-600" />;
+                                        }
+                                        return <File className="h-6 w-6 text-gray-500" />;
+                                      };
+                                      return (
+                                        <button
+                                          key={idx}
+                                          onClick={() => {
+                                            setPreviewFileUrl(result);
+                                            setPreviewFileName(fileName);
+                                            setIsPreviewDialogOpen(true);
+                                          }}
+                                          className="relative group/icon p-2 hover:bg-blue-50 rounded-lg transition-colors"
+                                          title={fileName}
+                                        >
+                                          {getFileIcon()}
+                                          <div className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover/icon:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10">
+                                            {fileName}
+                                          </div>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Hiển thị danh sách phiếu con (issuedPrescriptions) */}
+                          {service.issuedPrescriptions && service.issuedPrescriptions.length > 0 && (
+                            <div className="ml-8 space-y-2">
+                              <p className="text-xs font-medium text-gray-700 mb-1">
+                                Phiếu chỉ định con ({service.issuedPrescriptions.length}):
+                              </p>
+                              {service.issuedPrescriptions.map((issuedPrescription) => (
+                                <div
+                                  key={issuedPrescription.id}
+                                  className="p-3 bg-blue-50 border border-blue-200 rounded-lg"
+                                >
+                                  <div className="flex items-center justify-between mb-2">
+                                    <div className="flex items-center gap-2">
+                                      <Badge variant="outline" className="text-xs">
+                                        {issuedPrescription.prescriptionCode}
+                                      </Badge>
+                                      <Badge className={`${getStatusColor(issuedPrescription.status)} text-xs`}>
+                                        {getStatusText(issuedPrescription.status)}
+                                      </Badge>
+                                    </div>
+                                  </div>
+                                  
+                                  {/* Danh sách dịch vụ trong phiếu con */}
+                                  {issuedPrescription.services.length > 0 && (
+                                    <div className="mb-2">
+                                      <p className="text-xs font-medium text-blue-900 mb-1">Dịch vụ:</p>
+                                      <div className="space-y-1">
+                                        {issuedPrescription.services.map((subService) => (
+                                          <div key={subService.serviceId} className="text-xs text-blue-800">
+                                            <span className="font-medium">#{subService.order}</span> {subService.service.name} ({subService.service.serviceCode})
+                                            <Badge className={`ml-2 ${getStatusColor(subService.status)} text-xs`}>
+                                              {getStatusText(subService.status)}
+                                            </Badge>
+                                            
+                                            {/* Kết quả và note của dịch vụ con nếu đã Complete */}
+                                            {subService.status === 'COMPLETED' && (subService.results.length > 0 || subService.note) && (
+                                              <div className="ml-4 mt-1 p-2 bg-white border border-blue-300 rounded">
+                                                {subService.note && (
+                                                  <p className="text-xs text-gray-700 mb-1">
+                                                    <span className="font-medium">Ghi chú:</span> {subService.note}
+                                                  </p>
+                                                )}
+                                                {subService.results.length > 0 && (
+                                                  <div>
+                                                    <p className="text-xs font-medium text-gray-700 mb-2">Kết quả:</p>
+                                                    <div className="flex flex-wrap gap-2">
+                                                      {subService.results.map((result, idx) => {
+                                                        const fileName = result.split('/').pop() || `Kết quả ${idx + 1}`;
+                                                        const extension = fileName.split('.').pop()?.toLowerCase() || '';
+                                                        const getFileIcon = () => {
+                                                          if (['pdf'].includes(extension)) {
+                                                            return <FileText className="h-5 w-5 text-red-500" />;
+                                                          }
+                                                          if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].includes(extension)) {
+                                                            return <ImageIcon className="h-5 w-5 text-green-500" />;
+                                                          }
+                                                          if (['doc', 'docx'].includes(extension)) {
+                                                            return <FileText className="h-5 w-5 text-blue-500" />;
+                                                          }
+                                                          if (['xls', 'xlsx'].includes(extension)) {
+                                                            return <FileText className="h-5 w-5 text-green-600" />;
+                                                          }
+                                                          return <File className="h-5 w-5 text-gray-500" />;
+                                                        };
+                                                        return (
+                                                          <button
+                                                            key={idx}
+                                                            onClick={() => {
+                                                              setPreviewFileUrl(result);
+                                                              setPreviewFileName(fileName);
+                                                              setIsPreviewDialogOpen(true);
+                                                            }}
+                                                            className="relative group/icon p-1.5 hover:bg-blue-50 rounded transition-colors"
+                                                            title={fileName}
+                                                          >
+                                                            {getFileIcon()}
+                                                            <div className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover/icon:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10">
+                                                              {fileName}
+                                                            </div>
+                                                          </button>
+                                                        );
+                                                      })}
+                                                    </div>
+                                                  </div>
+                                                )}
+                                              </div>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                  
+                                  {/* Note của phiếu con */}
+                                  {issuedPrescription.note && (
+                                    <div className="mt-2 pt-2 border-t border-blue-300">
+                                      <p className="text-xs text-blue-800">
+                                        <span className="font-medium">Ghi chú phiếu:</span> {issuedPrescription.note}
+                                      </p>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Note */}
+                    {prescription.note && (
+                      <div className="mt-3 pt-3 border-t border-gray-100">
+                        <p className="text-xs text-gray-600">
+                          <span className="font-medium">Ghi chú:</span> {prescription.note}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Created Date */}
+                    <div className="mt-3 pt-3 border-t border-gray-100">
+                      <p className="text-xs text-gray-500">
+                        Tạo lúc: {new Date().toLocaleDateString('vi-VN')}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       {/* Edit Dialog */}
@@ -904,15 +1197,185 @@ export default function MedicalRecordDetailPage() {
                 <h4 className="font-medium text-sm text-gray-900 mb-2">Dịch vụ ({selectedPrescription.services.length})</h4>
                 <div className="space-y-2">
                   {selectedPrescription.services.map((service) => (
-                    <div key={service.serviceId} className="flex items-center gap-3 p-3 bg-gray-50 rounded border">
+                    <div key={service.serviceId} className="space-y-2">
+                      <div className="flex items-center gap-3 p-3 bg-gray-50 rounded border">
                       <Badge variant="outline" className="text-xs">{service.order}</Badge>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium text-gray-900 truncate">{service.service.name}</p>
                         <p className="text-xs text-gray-600">{service.service.serviceCode}</p>
                       </div>
+                        <div className="flex items-center gap-2">
                       <Badge className={`${getStatusColor(service.status)} text-xs`}>
                         {getStatusText(service.status, service.order, selectedPrescription.services)}
                       </Badge>
+                          {/* Button to create new prescription for this service */}
+                          {(service.status === 'NOT_STARTED' || service.status === 'WAITING' || service.status === 'SERVING' || service.status === 'PENDING') && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="text-xs border-blue-300 text-blue-700 hover:bg-blue-50 h-6 px-2"
+                              onClick={() => {
+                                // Convert PrescriptionService to ServiceProcessingPrescriptionService format
+                                const serviceForDialog = {
+                                  id: undefined,
+                                  prescriptionId: service.prescriptionId,
+                                  serviceId: service.serviceId,
+                                  service: {
+                                    id: service.service.id,
+                                    serviceCode: service.service.serviceCode,
+                                    name: service.service.name,
+                                    price: 0,
+                                    description: service.service.description || '',
+                                    timePerPatient: 0
+                                  },
+                                  status: service.status as ServiceProcessingPrescriptionService['status'],
+                                  order: service.order,
+                                  note: service.note,
+                                  startedAt: null,
+                                  completedAt: null,
+                                  results: service.results || [],
+                                  prescription: {
+                                    id: selectedPrescription.id,
+                                    prescriptionCode: selectedPrescription.prescriptionCode,
+                                    status: selectedPrescription.status,
+                                    patientProfile: selectedPrescription.patientProfile || {
+                                      id: selectedPrescription.patientProfileId,
+                                      name: patientProfile?.name || 'N/A',
+                                      dateOfBirth: '',
+                                      gender: 'OTHER'
+                                    }
+                                  }
+                                } as ServiceWithPrescription;
+                                setSelectedServiceForPrescription(serviceForDialog as ServiceWithPrescription);
+                                setCreatePrescriptionDialogOpen(true);
+                              }}
+                            >
+                              <FileText className="h-3 w-3" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      
+                      {/* Hiển thị kết quả và note nếu service đã Complete */}
+                      {service.status === 'COMPLETED' && (service.results.length > 0 || service.note) && (
+                        <div className="ml-8 p-3 bg-green-50 border border-green-200 rounded-lg">
+                          {service.note && (
+                            <div className="mb-2">
+                              <p className="text-xs font-medium text-green-900 mb-1">Ghi chú:</p>
+                              <p className="text-xs text-green-800">{service.note}</p>
+                            </div>
+                          )}
+                          {service.results.length > 0 && (
+                            <div>
+                              <p className="text-xs font-medium text-green-900 mb-1">Kết quả ({service.results.length}):</p>
+                              <div className="space-y-1">
+                                {service.results.map((result, idx) => {
+                                  const fileName = result.split('/').pop() || `Kết quả ${idx + 1}`;
+                                  return (
+                                    <button
+                                      key={idx}
+                                      onClick={() => {
+                                        setPreviewFileUrl(result);
+                                        setPreviewFileName(fileName);
+                                        setIsPreviewDialogOpen(true);
+                                      }}
+                                      className="text-xs text-blue-600 hover:text-blue-800 underline block truncate text-left w-full"
+                                    >
+                                      {fileName}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Hiển thị danh sách phiếu con (issuedPrescriptions) */}
+                      {service.issuedPrescriptions && service.issuedPrescriptions.length > 0 && (
+                        <div className="ml-8 space-y-2">
+                          <p className="text-xs font-medium text-gray-700 mb-1">
+                            Phiếu chỉ định con ({service.issuedPrescriptions.length}):
+                          </p>
+                          {service.issuedPrescriptions.map((issuedPrescription) => (
+                            <div
+                              key={issuedPrescription.id}
+                              className="p-3 bg-blue-50 border border-blue-200 rounded-lg"
+                            >
+                              <div className="flex items-center justify-between mb-2">
+                                <div className="flex items-center gap-2">
+                                  <Badge variant="outline" className="text-xs">
+                                    {issuedPrescription.prescriptionCode}
+                                  </Badge>
+                                  <Badge className={`${getStatusColor(issuedPrescription.status)} text-xs`}>
+                                    {getStatusText(issuedPrescription.status)}
+                                  </Badge>
+                                </div>
+                              </div>
+                              
+                              {/* Danh sách dịch vụ trong phiếu con */}
+                              {issuedPrescription.services.length > 0 && (
+                                <div className="mb-2">
+                                  <p className="text-xs font-medium text-blue-900 mb-1">Dịch vụ:</p>
+                                  <div className="space-y-1">
+                                    {issuedPrescription.services.map((subService) => (
+                                      <div key={subService.serviceId} className="text-xs text-blue-800">
+                                        <span className="font-medium">#{subService.order}</span> {subService.service.name} ({subService.service.serviceCode})
+                                        <Badge className={`ml-2 ${getStatusColor(subService.status)} text-xs`}>
+                                          {getStatusText(subService.status)}
+                                        </Badge>
+                                        
+                                        {/* Kết quả và note của dịch vụ con nếu đã Complete */}
+                                        {subService.status === 'COMPLETED' && (subService.results.length > 0 || subService.note) && (
+                                          <div className="ml-4 mt-1 p-2 bg-white border border-blue-300 rounded">
+                                            {subService.note && (
+                                              <p className="text-xs text-gray-700 mb-1">
+                                                <span className="font-medium">Ghi chú:</span> {subService.note}
+                                              </p>
+                                            )}
+                                            {subService.results.length > 0 && (
+                                              <div>
+                                                <p className="text-xs font-medium text-gray-700 mb-1">Kết quả:</p>
+                                                <div className="space-y-0.5">
+                                                  {subService.results.map((result, idx) => {
+                                                    const fileName = result.split('/').pop() || `Kết quả ${idx + 1}`;
+                                                    return (
+                                                      <button
+                                                        key={idx}
+                                                        onClick={() => {
+                                                          setPreviewFileUrl(result);
+                                                          setPreviewFileName(fileName);
+                                                          setIsPreviewDialogOpen(true);
+                                                        }}
+                                                        className="text-xs text-blue-600 hover:text-blue-800 underline block truncate text-left w-full"
+                                                      >
+                                                        {fileName}
+                                                      </button>
+                                                    );
+                                                  })}
+                                                </div>
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              
+                              {/* Note của phiếu con */}
+                              {issuedPrescription.note && (
+                                <div className="mt-2 pt-2 border-t border-blue-300">
+                                  <p className="text-xs text-blue-800">
+                                    <span className="font-medium">Ghi chú phiếu:</span> {issuedPrescription.note}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -923,6 +1386,43 @@ export default function MedicalRecordDetailPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Create Prescription Dialog */}
+      {selectedServiceForPrescription && (
+        <CreatePrescriptionDialog
+          open={createPrescriptionDialogOpen}
+          onOpenChange={(open) => {
+            setCreatePrescriptionDialogOpen(open);
+            if (!open) {
+              setSelectedServiceForPrescription(null);
+            }
+          }}
+          service={selectedServiceForPrescription}
+          patientProfileId={selectedServiceForPrescription?.prescription?.patientProfile?.id || 
+                           medicalRecord?.patientProfileId || 
+                           patientProfile?.id || ''}
+          onSuccess={() => {
+            // Reload prescriptions after creating new one
+            loadPrescriptions();
+          }}
+        />
+      )}
+
+      {/* File Preview Dialog */}
+      {previewFileUrl && (
+        <FilePreviewDialog
+          open={isPreviewDialogOpen}
+          onOpenChange={(open) => {
+            setIsPreviewDialogOpen(open);
+            if (!open) {
+              setPreviewFileUrl(null);
+              setPreviewFileName(null);
+            }
+          }}
+          fileUrl={previewFileUrl}
+          fileName={previewFileName || undefined}
+        />
+      )}
     </div>
   );
 }

@@ -22,7 +22,9 @@ import {
   Phone,
   Mail,
   MapPin,
-  IdCard
+  IdCard,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { adminApi, receptionistApi } from '@/lib/api';
@@ -94,12 +96,17 @@ interface UpdateUserForm {
   adminCode: string;
 }
 
-export function UserManagement() {
+interface UserManagementProps {
+  onlyPatients?: boolean;
+}
+
+export function UserManagement({ onlyPatients = false }: UserManagementProps = {}) {
   const { hasRole } = useAuth();
+  const todayStr = new Date().toISOString().split('T')[0];
   const [users, setUsers] = useState<UserData[]>([]);
   const [filteredUsers, setFilteredUsers] = useState<UserData[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
-  const [roleFilter, setRoleFilter] = useState('');
+  const [roleFilter, setRoleFilter] = useState(onlyPatients ? 'PATIENT' : '');
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [total, setTotal] = useState(0);
@@ -250,6 +257,11 @@ export function UserManagement() {
   const filterUsers = useCallback(() => {
     let filtered = users;
     
+    // If onlyPatients is true, always filter by PATIENT
+    if (onlyPatients) {
+      filtered = filtered.filter(user => user.role === 'PATIENT');
+    }
+    
     if (searchTerm) {
       filtered = filtered.filter(user => 
         (user.name?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
@@ -259,12 +271,12 @@ export function UserManagement() {
       );
     }
     
-    if (roleFilter) {
+    if (roleFilter && !onlyPatients) {
       filtered = filtered.filter(user => user.role === roleFilter);
     }
     
     setFilteredUsers(filtered);
-  }, [users, searchTerm, roleFilter]);
+  }, [users, searchTerm, roleFilter, onlyPatients]);
 
   useEffect(() => {
     const id = setTimeout(() => filterUsers(), 300);
@@ -276,11 +288,14 @@ export function UserManagement() {
       setIsLoading(true);
       let response;
       
+      // If onlyPatients is true, always filter by PATIENT
+      const effectiveRoleFilter = onlyPatients ? 'PATIENT' : (roleFilter || undefined);
+      
       if (isAdmin) {
-        response = await adminApi.getAllUsers({ role: roleFilter || undefined, page, limit });
+        response = await adminApi.getAllUsers({ role: effectiveRoleFilter, page, limit });
       } else if (isReceptionist) {
         // Receptionist: use own endpoint to list users/patients with pagination
-        response = await receptionistApi.getUsers({ role: roleFilter || undefined, page, limit });
+        response = await receptionistApi.getUsers({ role: effectiveRoleFilter, page, limit });
       } else if (isCashier) {
         // Cashier: only view patients, use receptionist endpoint for now
         response = await receptionistApi.getUsers({ role: 'PATIENT', page, limit });
@@ -300,7 +315,7 @@ export function UserManagement() {
     } finally {
       setIsLoading(false);
     }
-  }, [isAdmin, isReceptionist, isCashier, roleFilter, page, limit]);
+  }, [isAdmin, isReceptionist, isCashier, roleFilter, page, limit, onlyPatients]);
 
   useEffect(() => {
     if (isAdmin || isReceptionist || isCashier) {
@@ -314,6 +329,10 @@ export function UserManagement() {
 
 
   const handleCreateUser = async () => {
+    if (createForm.dateOfBirth && new Date(createForm.dateOfBirth) > new Date(todayStr)) {
+      toast.error('Ngày sinh không được ở tương lai');
+      return;
+    }
     try {
       setIsLoading(true);
       if (isAdmin) {
@@ -343,6 +362,10 @@ export function UserManagement() {
   const handleUpdateUser = async () => {
     if (!selectedUser) return;
     try {
+      if (editForm.dateOfBirth && new Date(editForm.dateOfBirth) > new Date(todayStr)) {
+        toast.error('Ngày sinh không được ở tương lai');
+        return;
+      }
       setIsLoading(true);
       if (isAdmin) {
         const updateData = buildUpdateDto() as Parameters<typeof adminApi.updateUser>[1];
@@ -478,7 +501,7 @@ export function UserManagement() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 w-full">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
@@ -512,7 +535,7 @@ export function UserManagement() {
                 />
               </div>
             </div>
-            {isAdmin && (
+            {isAdmin && !onlyPatients && (
               <div className="w-full sm:w-48">
                 <Label htmlFor="role-filter" className="mb-2.5">Chức vụ</Label>
                 <Select value={roleFilter} onValueChange={(value) => setRoleFilter(value === 'ALL' ? '' : value)}>
@@ -545,9 +568,13 @@ export function UserManagement() {
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <span>Trang</span>
               <div className="flex items-center gap-1">
-                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Trước</Button>
+                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
                 <span className="px-2">{page}</span>
-                <Button variant="outline" size="sm" disabled={(page * limit) >= total} onClick={() => setPage((p) => p + 1)}>Sau</Button>
+                <Button variant="outline" size="sm" disabled={(page * limit) >= total} onClick={() => setPage((p) => p + 1)}>
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
               </div>
               <Select value={String(limit)} onValueChange={(v) => { setPage(1); setLimit(Number(v)); }}>
                 <SelectTrigger className="w-20 h-8"><SelectValue placeholder="10" /></SelectTrigger>
@@ -791,6 +818,7 @@ export function UserManagement() {
                   id="create-dateOfBirth"
                   type="date"
                   value={createForm.dateOfBirth}
+                  max={todayStr}
                   onChange={(e) => setCreateForm(prev => ({ ...prev, dateOfBirth: e.target.value }))}
                   required
                 />
@@ -1003,6 +1031,7 @@ export function UserManagement() {
                   id="edit-dateOfBirth"
                   type="date"
                   value={editForm.dateOfBirth}
+                  max={todayStr}
                   onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })}
                   required
                 />

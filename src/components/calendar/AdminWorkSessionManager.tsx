@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Input } from '@/components/ui/input';
-import { Calendar, Clock, User, Edit, Trash2, CheckCircle, XCircle, AlertCircle } from 'lucide-react';
+import { Calendar, Clock, User, Edit, CheckCircle, XCircle, AlertCircle, ChevronLeft, ChevronRight } from 'lucide-react';
 import { WorkSession, WorkSessionStatus } from '@/lib/types/work-session';
 import { adminApi, workSessionApi } from '@/lib/api';
 import { format } from 'date-fns';
@@ -58,7 +58,6 @@ export function AdminWorkSessionManager({
   workSessions,
   onUpdateStatus,
   onEdit,
-  onDelete,
   loading = false,
   selectedDoctorId: controlledDoctorId,
   onSelectDoctor,
@@ -138,6 +137,33 @@ export function AdminWorkSessionManager({
     loadDoctorSessions();
   }, [selectedDoctorId, dateFrom, dateTo]);
 
+  // Handle status update with reload for doctor-specific view
+  const handleStatusUpdate = useCallback(async (sessionId: string, status: string) => {
+    try {
+      await onUpdateStatus(sessionId, status);
+      // If viewing a specific doctor's sessions, reload doctorSessions to reflect the change
+      if (selectedDoctorId) {
+        const params: { userType: 'DOCTOR'; startDate?: string; endDate?: string } = { userType: 'DOCTOR' };
+        if (dateFrom) params.startDate = dateFrom;
+        if (dateTo) params.endDate = dateTo;
+        try {
+          setLoadingSessions(true);
+          const resp = await workSessionApi.getUserWorkSessions(selectedDoctorId, params);
+          const data = resp.data?.data || resp.data || [];
+          setDoctorSessions(Array.isArray(data) ? data : []);
+        } catch (err) {
+          console.error('Failed to reload doctor sessions:', err);
+        } finally {
+          setLoadingSessions(false);
+        }
+      }
+      // If viewing all sessions, workSessions from props will be updated by parent
+    } catch (err) {
+      // Error is handled by parent component
+      throw err;
+    }
+  }, [onUpdateStatus, selectedDoctorId, dateFrom, dateTo]);
+
   const filteredDoctors = useMemo(() => {
     const q = doctorSearch.toLowerCase();
     return doctors.filter(d =>
@@ -155,15 +181,15 @@ export function AdminWorkSessionManager({
   // Date range filter
   const dateFilteredSessions = filteredSessions.filter((s) => {
     const d = new Date(s.startTime);
-    const afterFrom = dateFrom ? d >= new Date(`${dateFrom}T00:00:00`) : true;
-    const beforeTo = dateTo ? d <= new Date(`${dateTo}T23:59:59`) : true;
+    const afterFrom = dateFrom ? d >= new Date(`${dateFrom}T00:00:00+07:00`) : true;
+    const beforeTo = dateTo ? d <= new Date(`${dateTo}T23:59:59+07:00`) : true;
     return afterFrom && beforeTo;
   });
 
   const sortedSessions = [...dateFilteredSessions].sort((a, b) => {
     switch (sortBy) {
       case 'date':
-        return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+    return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
       case 'status':
         return a.status.localeCompare(b.status);
       case 'doctor':
@@ -455,7 +481,7 @@ export function AdminWorkSessionManager({
                                   <div className="flex items-center justify-center gap-2">
                                     <Select
                                       value={session.status}
-                                      onValueChange={(value) => onUpdateStatus(session.id, value)}
+                                      onValueChange={(value) => handleStatusUpdate(session.id, value)}
                                     >
                                       <SelectTrigger className="w-36 h-9 text-xs">
                                         <SelectValue />
@@ -477,16 +503,6 @@ export function AdminWorkSessionManager({
                                       title="Chỉnh sửa"
                                     >
                                       <Edit className="h-4 w-4" />
-                                    </Button>
-                                    
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      onClick={() => onDelete(session.id)}
-                                      className="h-9 w-9 p-0 text-red-600 hover:text-red-700 hover:bg-red-50 hover:border-red-300"
-                                      title="Xóa"
-                                    >
-                                      <Trash2 className="h-4 w-4" />
                                     </Button>
                                   </div>
                                 </TableCell>
@@ -517,8 +533,12 @@ export function AdminWorkSessionManager({
                     <SelectItem value="100">100 / trang</SelectItem>
                   </SelectContent>
                 </Select>
-                <Button variant="outline" size="sm" disabled={currentPage<=1} onClick={()=>setPage(p=>Math.max(1,p-1))}>Trước</Button>
-                <Button variant="outline" size="sm" disabled={currentPage>=totalPages} onClick={()=>setPage(p=>Math.min(totalPages,p+1))}>Sau</Button>
+                <Button variant="outline" size="sm" disabled={currentPage<=1} onClick={()=>setPage(p=>Math.max(1,p-1))}>
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <Button variant="outline" size="sm" disabled={currentPage>=totalPages} onClick={()=>setPage(p=>Math.min(totalPages,p+1))}>
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
               </div>
             </div>
               </>

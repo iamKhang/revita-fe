@@ -36,6 +36,7 @@ import { formatDateForInput } from '@/lib/utils';
 export default function MedicalRecordsPage() {
   const { user, isAuthenticated, isLoading } = useAuth();
   const [selectedPatientProfile, setSelectedPatientProfile] = useState<PatientProfile | null>(null);
+  const todayStr = new Date().toISOString().split('T')[0];
   const [selectedPatient, setSelectedPatient] = useState<UserType | null>(null);
   const [availablePatientProfiles, setAvailablePatientProfiles] = useState<PatientProfile[]>([]);
   const [showProfileSelection, setShowProfileSelection] = useState(false);
@@ -167,12 +168,11 @@ export default function MedicalRecordsPage() {
   };
 
   const handleCreateNewProfile = () => {
-    const today = new Date().toISOString().split('T')[0];
     
     // Pre-fill form with patient data if available
     let initialForm = {
       name: '', 
-      dateOfBirth: today, 
+      dateOfBirth: todayStr, 
       gender: '', 
       address: '', 
       occupation: '', 
@@ -185,7 +185,7 @@ export default function MedicalRecordsPage() {
     if (selectedPatient) {
       initialForm = {
         name: selectedPatient.name || '', 
-        dateOfBirth: selectedPatient.dateOfBirth ? formatDateForInput(selectedPatient.dateOfBirth) : today, 
+        dateOfBirth: selectedPatient.dateOfBirth ? formatDateForInput(selectedPatient.dateOfBirth) : todayStr, 
         gender: selectedPatient.gender || '', 
         address: selectedPatient.address || '', 
         occupation: '', 
@@ -272,22 +272,17 @@ export default function MedicalRecordsPage() {
   }
 
   return (
-    <div className="container mx-auto px-8 py-6 space-y-6 bg-white">
+    <div className="container mx-auto px-8  py-6 space-y-6 bg-white">
       <div className="mb-8">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-2xl font-semibold text-gray-900 mb-2">
+            <h2 className="text-2xl font-semibold text-gray-900 ">
               Quản lý bệnh án & Đơn thuốc
             </h2>
-            <p className="text-gray-600">
-              Chào mừng, Bác sĩ {user?.name || user?.email}! Quản lý bệnh án, hồ sơ bệnh nhân và tạo đơn thuốc
-            </p>
+           
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant="outline" className="flex items-center gap-1">
-              <User className="h-3 w-3" />
-              {user?.role}
-            </Badge>
+            
             <Badge variant="secondary" className="flex items-center gap-1">
               <Stethoscope className="h-3 w-3" />
               Bác sĩ
@@ -363,7 +358,7 @@ export default function MedicalRecordsPage() {
                 <div className="flex items-center gap-2"></div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" onClick={handleCreateNewProfile}>
-                    {selectedPatient ? 'Tạo hồ sơ cho bệnh nhân này' : 'Tạo hồ sơ độc lập'}
+                    {selectedPatient ? 'Tạo hồ sơ cho bệnh nhân này' : 'Tạo hồ sơ'}
                   </Button>
                   <Button variant="outline" size="sm" onClick={() => {
                     setSelectedPatientProfile(null);
@@ -613,6 +608,7 @@ export default function MedicalRecordsPage() {
                 <Input 
                   type="date" 
                   value={editForm.dateOfBirth} 
+                  max={todayStr}
                   onChange={(e)=>setEditForm({...editForm, dateOfBirth: e.target.value})} 
                   required
                 />
@@ -689,6 +685,10 @@ export default function MedicalRecordsPage() {
                 }
                 if (!editForm.dateOfBirth) {
                   toast.error('Vui lòng chọn ngày sinh');
+                  return;
+                }
+                if (new Date(editForm.dateOfBirth) > new Date(todayStr)) {
+                  toast.error('Ngày sinh không được ở tương lai');
                   return;
                 }
                 if (!editForm.gender) {
@@ -782,6 +782,7 @@ export default function MedicalRecordsPage() {
                 <Input 
                   type="date" 
                   value={createForm.dateOfBirth} 
+                  max={todayStr}
                   onChange={(e)=>setCreateForm({...createForm, dateOfBirth: e.target.value})} 
                   required
                 />
@@ -860,6 +861,10 @@ export default function MedicalRecordsPage() {
                   toast.error('Vui lòng chọn ngày sinh');
                   return;
                 }
+                if (new Date(createForm.dateOfBirth) > new Date(todayStr)) {
+                  toast.error('Ngày sinh không được ở tương lai');
+                  return;
+                }
                 if (!createForm.gender) {
                   toast.error('Vui lòng chọn giới tính');
                   return;
@@ -896,7 +901,7 @@ export default function MedicalRecordsPage() {
                   toast.success(
                     patientId 
                       ? `Tạo hồ sơ liên kết với bệnh nhân ${selectedPatient?.name} thành công`
-                      : 'Tạo hồ sơ độc lập thành công'
+                      : 'Tạo hồ sơ thành công'
                   );
                   setIsCreateProfileOpen(false);
                   
@@ -926,7 +931,7 @@ export default function MedicalRecordsPage() {
               }}
               disabled={isSubmittingCreate}
             >
-              {isSubmittingCreate ? 'Đang lưu...' : (selectedPatient ? 'Tạo hồ sơ liên kết' : 'Tạo hồ sơ độc lập')}
+              {isSubmittingCreate ? 'Đang lưu...' : (selectedPatient ? 'Tạo hồ sơ liên kết' : 'Tạo hồ sơ')}
             </Button>
           </DialogFooter>
         </DialogContent>

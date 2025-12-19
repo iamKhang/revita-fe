@@ -1,8 +1,8 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useEffect, useState, useCallback, Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -11,7 +11,6 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import {
-  ArrowLeft,
   Search,
   Plus,
   X,
@@ -25,7 +24,11 @@ import {
   ChevronRight,
   QrCode,
   Camera,
-  CameraOff
+  CameraOff,
+  Edit,
+  Save,
+  Stethoscope,
+  Wrench
 } from 'lucide-react';
 import { PatientSearch } from '@/components/medical-records/PatientSearch';
 import { PatientProfile } from '@/lib/types/user';
@@ -33,6 +36,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MedicalRecord } from '@/lib/types/medical-record';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Textarea } from '@/components/ui/textarea';
 import { Html5Qrcode } from 'html5-qrcode';
 
 interface Service {
@@ -43,9 +47,13 @@ interface Service {
 }
 
 interface DoctorOption {
-  doctorId: string;
-  doctorCode: string;
-  doctorName: string;
+  type: 'doctor' | 'technician';
+  doctorId?: string;
+  doctorCode?: string;
+  doctorName?: string;
+  technicianId?: string;
+  technicianCode?: string;
+  name: string;
   boothId: string | null;
   boothCode: string | null;
   boothName: string | null;
@@ -63,6 +71,7 @@ interface PrescriptionService {
   serviceName?: string;
   order: number;
   doctorId?: string;
+  note?: string;
 }
 
 interface PrescriptionServiceRequest {
@@ -70,6 +79,7 @@ interface PrescriptionServiceRequest {
   serviceCode?: string
   serviceId?: string;
   doctorId?: string;
+  note?: string;
 }
 
 interface PrescriptionData {
@@ -115,8 +125,10 @@ interface AppointmentLookup {
 }
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000/api'
-export default function ReceptionCreatePrescriptionPage() {
+
+function ReceptionCreatePrescriptionPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<'create' | 'prescriptions'>('create');
 
   // Patient selection
@@ -136,6 +148,26 @@ export default function ReceptionCreatePrescriptionPage() {
   const [prescriptionsPage, setPrescriptionsPage] = useState(1);
   const [prescriptionsLimit] = useState(20);
   const [loadingPrescriptions, setLoadingPrescriptions] = useState(false);
+  
+  // Filter states
+  const [filterPatientName, setFilterPatientName] = useState('');
+  const [filterPatientPhone, setFilterPatientPhone] = useState('');
+  const [filterDoctorId, setFilterDoctorId] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  const [filterDateFrom, setFilterDateFrom] = useState('');
+  const [filterDateTo, setFilterDateTo] = useState('');
+  const [availableDoctorsForFilter, setAvailableDoctorsForFilter] = useState<Array<{ id: string; name: string; doctorCode?: string }>>([]);
+  const [loadingDoctorsForFilter, setLoadingDoctorsForFilter] = useState(false);
+  const [doctorSearchQuery, setDoctorSearchQuery] = useState('');
+  const [doctorDropdownOpen, setDoctorDropdownOpen] = useState(false);
+  
+  // Update prescription dialog states
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const [selectedPrescriptionForUpdate, setSelectedPrescriptionForUpdate] = useState<PrescriptionListItem | null>(null);
+  const [loadingPrescriptionDetails, setLoadingPrescriptionDetails] = useState(false);
+  const [updatingPrescription, setUpdatingPrescription] = useState(false);
+  const [availableDoctorsForUpdate, setAvailableDoctorsForUpdate] = useState<Record<string, DoctorOption[]>>({});
+  const [loadingDoctorsForUpdate, setLoadingDoctorsForUpdate] = useState<Record<string, boolean>>({});
 
   // Appointment lookup states
   const [appointmentCode, setAppointmentCode] = useState('');
@@ -154,6 +186,73 @@ export default function ReceptionCreatePrescriptionPage() {
   const lastScanTsRef = React.useRef<number>(0);
   const [scanHint, setScanHint] = useState<string>('Đang khởi động camera...');
   const scanningRef = React.useRef(false);
+
+  // Load patient profile from query parameter
+  useEffect(() => {
+    const patientProfileId = searchParams?.get('patientProfileId');
+    const appointmentCodeFromQuery = searchParams?.get('appointmentCode');
+    
+    // Load patient profile if patientProfileId is in query and not already loaded
+    if (patientProfileId) {
+      // Only load if not already selected or if the ID is different
+      if (!selectedPatientProfile || selectedPatientProfile.id !== patientProfileId) {
+        const loadPatientProfile = async () => {
+          try {
+            const response = await fetch(`${API_BASE_URL}/patient-profiles/${encodeURIComponent(patientProfileId)}`, {
+              headers: {
+                'Authorization': `Bearer ${localStorage.getItem('auth_token')}`,
+              },
+            });
+            
+            if (response.ok) {
+              const profile = await response.json();
+              setSelectedPatientProfile({
+                id: profile.id,
+                name: profile.name,
+                profileCode: profile.profileCode || '',
+                dateOfBirth: profile.dateOfBirth,
+                gender: profile.gender,
+                phone: profile.phone || '',
+                address: profile.address || '',
+                emergencyContact: profile.emergencyContact || { name: '', phone: '', relationship: '' },
+                occupation: profile.occupation || '',
+                healthInsurance: profile.healthInsurance || '',
+                relationship: profile.relationship || '',
+                isActive: profile.isActive !== undefined ? profile.isActive : true,
+                patientId: profile.patientId || null,
+              } as PatientProfile);
+              toast.success('Đã tải thông tin bệnh nhân');
+              
+              // Switch to create tab to show the form
+              setActiveTab('create');
+              
+              // Clear query parameter after loading
+              const newSearchParams = new URLSearchParams(searchParams?.toString());
+              newSearchParams.delete('patientProfileId');
+              const newUrl = newSearchParams.toString() 
+                ? `/reception/prescription?${newSearchParams.toString()}`
+                : '/reception/prescription';
+              router.replace(newUrl);
+            } else {
+              const err = await response.json().catch(() => ({}));
+              toast.error(err?.message || 'Không tìm thấy hồ sơ bệnh nhân');
+            }
+          } catch (error) {
+            console.error('Error loading patient profile:', error);
+            toast.error('Có lỗi xảy ra khi tải thông tin bệnh nhân');
+          }
+        };
+        
+        loadPatientProfile();
+      }
+    }
+    
+    // Load appointment if appointmentCode is in query
+    if (appointmentCodeFromQuery && !appointmentCode) {
+      setAppointmentCode(appointmentCodeFromQuery);
+      // The existing useEffect for appointmentCode will handle loading
+    }
+  }, [searchParams, selectedPatientProfile, appointmentCode, appointment, router]);
 
   // Search services with debouncing
   useEffect(() => {
@@ -244,6 +343,12 @@ export default function ReceptionCreatePrescriptionPage() {
   const updateServiceDoctor = useCallback((serviceCode: string, doctorId: string | undefined) => {
     setSelectedServices(prev => prev.map(s => 
       s.serviceCode === serviceCode ? { ...s, doctorId } : s
+    ));
+  }, []);
+
+  const updateServiceNote = useCallback((serviceCode: string, note: string) => {
+    setSelectedServices(prev => prev.map(s => 
+      s.serviceCode === serviceCode ? { ...s, note: note || undefined } : s
     ));
   }, []);
 
@@ -982,6 +1087,11 @@ export default function ReceptionCreatePrescriptionPage() {
         serviceData.doctorId = String(service.doctorId).trim();
       }
       
+      // Include note if provided (trim only when sending, not during typing)
+      if (service.note && service.note.trim().length > 0) {
+        serviceData.note = service.note.trim();
+      }
+      
       return serviceData;
     }).filter((s): s is PrescriptionServiceRequest => s !== null);
 
@@ -1115,6 +1225,15 @@ export default function ReceptionCreatePrescriptionPage() {
         page: String(prescriptionsPage),
         limit: String(prescriptionsLimit)
       });
+      
+      // Add filter params
+      if (filterPatientName) params.set('patientName', filterPatientName);
+      if (filterPatientPhone) params.set('patientPhone', filterPatientPhone);
+      if (filterDoctorId) params.set('doctorId', filterDoctorId);
+      if (filterStatus) params.set('status', filterStatus);
+      if (filterDateFrom) params.set('dateFrom', filterDateFrom);
+      if (filterDateTo) params.set('dateTo', filterDateTo);
+      
       const res = await fetch(`${API_BASE_URL}/prescriptions?${params.toString()}`, {
         headers: {
           'Authorization': `Bearer ${localStorage.getItem('auth_token')}`
@@ -1138,14 +1257,206 @@ export default function ReceptionCreatePrescriptionPage() {
     } finally {
       setLoadingPrescriptions(false);
     }
-  }, [prescriptionsPage, prescriptionsLimit]);
+  }, [prescriptionsPage, prescriptionsLimit, filterPatientName, filterPatientPhone, filterDoctorId, filterStatus, filterDateFrom, filterDateTo]);
+  
+  // Load available doctors for filter
+  const loadAvailableDoctorsForFilter = useCallback(async (search?: string) => {
+    setLoadingDoctorsForFilter(true);
+    try {
+      // Use the /users/doctors/all endpoint with search parameter
+      const url = search 
+        ? `${API_BASE_URL}/users/doctors/all?search=${encodeURIComponent(search)}`
+        : `${API_BASE_URL}/users/doctors/all`;
+      
+      const res = await fetch(url, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('auth_token')}`
+        }
+      });
+      
+      if (res.ok) {
+        const data = await res.json();
+        // Transform data to simple format
+        const doctorsList: Array<{ id: string; name: string; doctorCode?: string }> = [];
+        if (Array.isArray(data)) {
+          data.forEach((item: { id?: string; name?: string; doctor?: { id?: string; doctorCode?: string } }) => {
+            if (item.id && item.name && item.doctor?.id) {
+              doctorsList.push({ 
+                id: item.doctor.id, 
+                name: item.name,
+                doctorCode: item.doctor.doctorCode 
+              });
+            }
+          });
+        }
+        setAvailableDoctorsForFilter(doctorsList);
+      } else {
+        console.error('Failed to load doctors:', res.status);
+      }
+    } catch (error) {
+      console.error('Error loading doctors:', error);
+    } finally {
+      setLoadingDoctorsForFilter(false);
+    }
+  }, []);
+  
+  // Debounced search for doctors
+  useEffect(() => {
+    if (!doctorDropdownOpen) {
+      return;
+    }
+    
+    const timeoutId = setTimeout(() => {
+      loadAvailableDoctorsForFilter(doctorSearchQuery);
+    }, 300);
+    
+    return () => clearTimeout(timeoutId);
+  }, [doctorSearchQuery, doctorDropdownOpen, loadAvailableDoctorsForFilter]);
+  
+  // Load doctors when dropdown opens for the first time
+  useEffect(() => {
+    if (doctorDropdownOpen && availableDoctorsForFilter.length === 0 && !doctorSearchQuery) {
+      loadAvailableDoctorsForFilter();
+    }
+  }, [doctorDropdownOpen, availableDoctorsForFilter.length, doctorSearchQuery, loadAvailableDoctorsForFilter]);
+  
+  // Reset filters
+  const resetFilters = useCallback(() => {
+    setFilterPatientName('');
+    setFilterPatientPhone('');
+    setFilterDoctorId('');
+    setFilterStatus('');
+    setFilterDateFrom('');
+    setFilterDateTo('');
+    setPrescriptionsPage(1);
+  }, []);
+  
+  // Apply filters (reset to page 1)
+  const applyFilters = useCallback(() => {
+    setPrescriptionsPage(1);
+  }, []);
+
+  // Load prescription details for update
+  const loadPrescriptionDetails = useCallback(async (prescriptionId: string) => {
+    setLoadingPrescriptionDetails(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/prescriptions/by-id/${prescriptionId}`, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('auth_token')}`
+        }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSelectedPrescriptionForUpdate(data);
+      } else {
+        const err = await res.json();
+        toast.error(err.message || 'Không thể tải chi tiết phiếu chỉ định');
+      }
+    } catch (error) {
+      console.error('Error loading prescription details:', error);
+      toast.error('Không thể tải chi tiết phiếu chỉ định');
+    } finally {
+      setLoadingPrescriptionDetails(false);
+    }
+  }, []);
+
+  // Load available doctors for a service
+  const loadAvailableDoctors = useCallback(async (prescriptionId: string, serviceId: string, prescriptionServiceId: string) => {
+    setLoadingDoctorsForUpdate(prev => ({ ...prev, [prescriptionServiceId]: true }));
+    try {
+      const res = await fetch(`${API_BASE_URL}/prescriptions/${prescriptionId}/available-doctors/${serviceId}`, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('auth_token')}`
+        }
+      });
+      if (res.ok) {
+        const doctors = await res.json();
+        setAvailableDoctorsForUpdate(prev => ({ ...prev, [prescriptionServiceId]: doctors || [] }));
+      } else {
+        const err = await res.json();
+        toast.error(err.message || 'Không thể tải danh sách bác sĩ');
+        setAvailableDoctorsForUpdate(prev => ({ ...prev, [prescriptionServiceId]: [] }));
+      }
+    } catch (error) {
+      console.error('Error loading available doctors:', error);
+      toast.error('Không thể tải danh sách bác sĩ');
+      setAvailableDoctorsForUpdate(prev => ({ ...prev, [prescriptionServiceId]: [] }));
+    } finally {
+      setLoadingDoctorsForUpdate(prev => ({ ...prev, [prescriptionServiceId]: false }));
+    }
+  }, []);
+
+  // Handle open update dialog
+  const handleOpenUpdateDialog = useCallback(async (prescription: PrescriptionListItem) => {
+    setUpdateDialogOpen(true);
+    setSelectedPrescriptionForUpdate(null);
+    setAvailableDoctorsForUpdate({});
+    await loadPrescriptionDetails(prescription.id);
+  }, [loadPrescriptionDetails]);
+
+  // Handle update prescription
+  const handleUpdatePrescription = useCallback(async (updateData: {
+    prescriptionStatus?: string;
+    services?: Array<{
+      prescriptionServiceId: string;
+      status?: string;
+      doctorId?: string;
+      technicianId?: string;
+    }>;
+  }) => {
+    if (!selectedPrescriptionForUpdate?.id) return;
+    
+    setUpdatingPrescription(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/prescriptions/${selectedPrescriptionForUpdate.id}/update-services`, {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('auth_token')}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(updateData)
+      });
+      
+      if (res.ok) {
+        toast.success('Cập nhật phiếu chỉ định thành công');
+        setUpdateDialogOpen(false);
+        setSelectedPrescriptionForUpdate(null);
+        setAvailableDoctorsForUpdate({});
+        await fetchPrescriptions();
+      } else {
+        const err = await res.json();
+        toast.error(err.message || 'Không thể cập nhật phiếu chỉ định');
+      }
+    } catch (error) {
+      console.error('Error updating prescription:', error);
+      toast.error('Không thể cập nhật phiếu chỉ định');
+    } finally {
+      setUpdatingPrescription(false);
+    }
+  }, [selectedPrescriptionForUpdate, fetchPrescriptions]);
 
   // When switching to prescriptions tab or page changes
   useEffect(() => {
     if (activeTab === 'prescriptions') {
       fetchPrescriptions();
+      // Load doctors when tab opens, but not on every render
+      if (availableDoctorsForFilter.length === 0) {
+        loadAvailableDoctorsForFilter();
+      }
     }
   }, [activeTab, fetchPrescriptions]);
+  
+  // Update doctor search query when filterDoctorId changes
+  useEffect(() => {
+    if (filterDoctorId && !doctorSearchQuery) {
+      const selectedDoctor = availableDoctorsForFilter.find(d => d.id === filterDoctorId);
+      if (selectedDoctor) {
+        setDoctorSearchQuery(selectedDoctor.name);
+      }
+    } else if (!filterDoctorId) {
+      setDoctorSearchQuery('');
+    }
+  }, [filterDoctorId, availableDoctorsForFilter]);
 
   const handleBack = () => {
     router.push('/medical-records');
@@ -1164,16 +1475,12 @@ export default function ReceptionCreatePrescriptionPage() {
             onClick={handleBack}
             className="flex items-center gap-2 text-sm"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ChevronLeft className="h-4 w-4" />
           </Button>
           <div className="h-5 w-px bg-gray-300" />
           <div className="flex-1">
             <h1 className="text-2xl font-bold text-gray-900">Phiếu chỉ định</h1>
-            <p className="text-sm text-gray-600">
-              {activeTab === 'create' 
-                ? 'Chọn hồ sơ bệnh nhân, dịch vụ và bác sĩ phụ trách'
-                : 'Xem danh sách phiếu chỉ định'}
-            </p>
+            
           </div>
         </div>
       </div>
@@ -1214,7 +1521,7 @@ export default function ReceptionCreatePrescriptionPage() {
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-3">
-              <Label htmlFor="appointmentCode" className="text-sm">Mã lịch hẹn</Label>
+              
               <div className="relative mt-1 flex gap-2">
                 <div className="relative flex-1">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
@@ -1238,12 +1545,12 @@ export default function ReceptionCreatePrescriptionPage() {
                   variant="outline"
                   size="sm"
                   className="flex items-center gap-1"
-                  title="Quét QR code"
+                  title=""
                 >
                   <QrCode className="h-4 w-4" />
                 </Button>
               </div>
-              <p className="text-xs text-gray-500 mt-1">Gợi ý: Quét mã/nhập mã từ lịch hẹn để tự động lấy thông tin.</p>
+              
             </div>
             <div className="flex md:hidden gap-2 items-end">
               <Button variant="outline" className="flex-1" onClick={onLookupAppointment} disabled={appointmentLoading}>
@@ -1316,7 +1623,7 @@ export default function ReceptionCreatePrescriptionPage() {
         </CardHeader>
         <CardContent>
           <div className="space-y-2">
-            <Label className="text-sm font-medium text-gray-700">Tìm hồ sơ bệnh nhân *</Label>
+            
             <PatientSearch
               compact
               selectedPatientProfile={selectedPatientProfile}
@@ -1404,6 +1711,21 @@ export default function ReceptionCreatePrescriptionPage() {
                           </Button>
                         </div>
                         
+                        {/* Note Input */}
+                        <div className="mt-3 pt-3 border-t border-gray-200">
+                          <Label className="text-xs font-medium text-gray-700 mb-2 block">
+                            Ghi chú (tùy chọn)
+                          </Label>
+                          <Textarea
+                            placeholder="Nhập ghi chú cho dịch vụ này..."
+                            value={service.note || ''}
+                            onChange={(e) => updateServiceNote(service.serviceCode, e.target.value)}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            className="text-xs min-h-[60px] bg-white"
+                            rows={2}
+                          />
+                        </div>
+
                         {/* Doctor Selection */}
                         {service.serviceId && (
                           <div className="mt-3 pt-3 border-t border-gray-200">
@@ -1429,18 +1751,25 @@ export default function ReceptionCreatePrescriptionPage() {
                                 </SelectTrigger>
                                 <SelectContent>
                                   <SelectItem value="__none__">Không chọn</SelectItem>
-                                  {doctors.map((doctor) => (
-                                    <SelectItem key={doctor.doctorId} value={doctor.doctorId}>
-                                      <div className="flex flex-col">
-                                        <span className="font-medium">{doctor.doctorName}</span>
-                                        <span className="text-xs text-gray-500">
-                                          {doctor.doctorCode}
-                                          {doctor.clinicRoomName && ` • ${doctor.clinicRoomName}`}
-                                          {doctor.boothName && ` • ${doctor.boothName}`}
-                                        </span>
-                                      </div>
-                                    </SelectItem>
-                                  ))}
+                                  {doctors
+                                    .filter((doctor) => doctor.type === 'doctor' && doctor.doctorId)
+                                    .map((doctor) => {
+                                      const doctorId = doctor.doctorId!;
+                                      const doctorName = doctor.doctorName || doctor.name;
+                                      const doctorCode = doctor.doctorCode || '';
+                                      return (
+                                        <SelectItem key={doctorId} value={doctorId}>
+                                          <div className="flex flex-col">
+                                            <span className="font-medium">{doctorName}</span>
+                                            <span className="text-xs text-gray-500">
+                                              {doctorCode}
+                                              {doctor.clinicRoomName && ` • ${doctor.clinicRoomName}`}
+                                              {doctor.boothName && ` • ${doctor.boothName}`}
+                                            </span>
+                                          </div>
+                                        </SelectItem>
+                                      );
+                                    })}
                                 </SelectContent>
                               </Select>
                             ) : (
@@ -1543,6 +1872,278 @@ export default function ReceptionCreatePrescriptionPage() {
         </TabsContent>
 
         <TabsContent value="prescriptions" className="space-y-6">
+          {/* Filter Card */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-lg">
+                <Search className="h-5 w-5 text-blue-600" />
+                Bộ lọc
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {/* Patient Name Filter */}
+                <div className="space-y-2">
+                  <Label htmlFor="filter-patient-name">Tên bệnh nhân</Label>
+                  <Input
+                    id="filter-patient-name"
+                    placeholder="Nhập tên bệnh nhân"
+                    value={filterPatientName}
+                    onChange={(e) => setFilterPatientName(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && applyFilters()}
+                  />
+                </div>
+
+                {/* Patient Phone Filter */}
+                <div className="space-y-2">
+                  <Label htmlFor="filter-patient-phone">Số điện thoại</Label>
+                  <Input
+                    id="filter-patient-phone"
+                    placeholder="Nhập số điện thoại"
+                    value={filterPatientPhone}
+                    onChange={(e) => setFilterPatientPhone(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && applyFilters()}
+                  />
+                </div>
+
+                {/* Doctor Filter */}
+                <div className="space-y-2">
+                  <Label htmlFor="filter-doctor">Bác sĩ thực hiện</Label>
+                  <div className="relative">
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                      <Input
+                        id="filter-doctor"
+                        placeholder="Tìm kiếm bác sĩ..."
+                        value={doctorSearchQuery}
+                        onChange={(e) => setDoctorSearchQuery(e.target.value)}
+                        onFocus={() => setDoctorDropdownOpen(true)}
+                        onBlur={() => setTimeout(() => setDoctorDropdownOpen(false), 200)}
+                        className="pl-9"
+                      />
+                    </div>
+                    {doctorDropdownOpen && (
+                      <div className="absolute z-50 w-full mt-1 bg-white border border-gray-200 rounded-md shadow-lg max-h-60 overflow-auto">
+                        {loadingDoctorsForFilter ? (
+                          <div className="p-4 text-center text-sm text-gray-500">
+                            <Loader2 className="h-4 w-4 animate-spin mx-auto mb-2" />
+                            Đang tải...
+                          </div>
+                        ) : availableDoctorsForFilter.length === 0 ? (
+                          <div className="p-4 text-center text-sm text-gray-500">
+                            Không tìm thấy bác sĩ
+                          </div>
+                        ) : (
+                          <>
+                            {availableDoctorsForFilter
+                              .filter((doctor) => 
+                                doctor.name.toLowerCase().includes(doctorSearchQuery.toLowerCase()) ||
+                                doctor.doctorCode?.toLowerCase().includes(doctorSearchQuery.toLowerCase())
+                              )
+                              .map((doctor) => (
+                                <div
+                                  key={doctor.id}
+                                  className={`px-4 py-2 cursor-pointer hover:bg-gray-100 ${
+                                    filterDoctorId === doctor.id ? 'bg-blue-50' : ''
+                                  }`}
+                                  onClick={() => {
+                                    setFilterDoctorId(doctor.id);
+                                    setDoctorSearchQuery(doctor.name);
+                                    setDoctorDropdownOpen(false);
+                                  }}
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <Stethoscope className="h-4 w-4 text-blue-600" />
+                                    <div>
+                                      <div className="text-sm font-medium">{doctor.name}</div>
+                                      {doctor.doctorCode && (
+                                        <div className="text-xs text-gray-500">{doctor.doctorCode}</div>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            {filterDoctorId && (
+                              <div className="border-t border-gray-200">
+                                <div
+                                  className="px-4 py-2 cursor-pointer hover:bg-gray-100 text-sm text-gray-600"
+                                  onClick={() => {
+                                    setFilterDoctorId('');
+                                    setDoctorSearchQuery('');
+                                    setDoctorDropdownOpen(false);
+                                  }}
+                                >
+                                  <X className="h-4 w-4 inline mr-2" />
+                                  Xóa lọc bác sĩ
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {filterDoctorId && (
+                    <div className="mt-1">
+                      <Badge variant="secondary" className="flex items-center gap-1 w-fit">
+                        {availableDoctorsForFilter.find((d: { id: string; name: string }) => d.id === filterDoctorId)?.name || filterDoctorId}
+                        <X
+                          className="h-3 w-3 cursor-pointer"
+                          onClick={() => {
+                            setFilterDoctorId('');
+                            setDoctorSearchQuery('');
+                          }}
+                        />
+                      </Badge>
+                    </div>
+                  )}
+                </div>
+
+                {/* Status Filter */}
+                <div className="space-y-2">
+                  <Label htmlFor="filter-status">Trạng thái</Label>
+                  <Select 
+                    value={filterStatus || undefined} 
+                    onValueChange={(value) => setFilterStatus(value || '')}
+                  >
+                    <SelectTrigger id="filter-status">
+                      <SelectValue placeholder="Tất cả trạng thái" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="NOT_STARTED">Chưa thanh toán</SelectItem>
+                      <SelectItem value="PENDING">Đã thanh toán</SelectItem>
+                      <SelectItem value="WAITING">Chờ phục vụ</SelectItem>
+                      <SelectItem value="PREPARING">Chuẩn bị</SelectItem>
+                      <SelectItem value="SERVING">Đang phục vụ</SelectItem>
+                      <SelectItem value="WAITING_RESULT">Chờ kết quả</SelectItem>
+                      <SelectItem value="RETURNING">Đã quay lại</SelectItem>
+                      <SelectItem value="SKIPPED">Bị bỏ qua</SelectItem>
+                      <SelectItem value="RESCHEDULED">Hẹn tiếp tục</SelectItem>
+                      <SelectItem value="COMPLETED">Hoàn thành</SelectItem>
+                      <SelectItem value="CANCELLED">Đã hủy</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Date From Filter */}
+                <div className="space-y-2">
+                  <Label htmlFor="filter-date-from">Từ ngày</Label>
+                  <Input
+                    id="filter-date-from"
+                    type="date"
+                    value={filterDateFrom}
+                    onChange={(e) => setFilterDateFrom(e.target.value)}
+                  />
+                </div>
+
+                {/* Date To Filter */}
+                <div className="space-y-2">
+                  <Label htmlFor="filter-date-to">Đến ngày</Label>
+                  <Input
+                    id="filter-date-to"
+                    type="date"
+                    value={filterDateTo}
+                    onChange={(e) => setFilterDateTo(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {/* Active Filters & Actions */}
+              <div className="mt-4 flex items-center justify-between flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {(filterPatientName || filterPatientPhone || filterDoctorId || filterStatus || filterDateFrom || filterDateTo) && (
+                    <>
+                      {filterPatientName && (
+                        <Badge variant="secondary" className="flex items-center gap-1">
+                          Tên: {filterPatientName}
+                          <X
+                            className="h-3 w-3 cursor-pointer"
+                            onClick={() => {
+                              setFilterPatientName('');
+                              applyFilters();
+                            }}
+                          />
+                        </Badge>
+                      )}
+                      {filterPatientPhone && (
+                        <Badge variant="secondary" className="flex items-center gap-1">
+                          SĐT: {filterPatientPhone}
+                          <X
+                            className="h-3 w-3 cursor-pointer"
+                            onClick={() => {
+                              setFilterPatientPhone('');
+                              applyFilters();
+                            }}
+                          />
+                        </Badge>
+                      )}
+                      {filterDoctorId && (
+                        <Badge variant="secondary" className="flex items-center gap-1">
+                          BS: {availableDoctorsForFilter.find((d: { id: string; name: string }) => d.id === filterDoctorId)?.name || filterDoctorId}
+                          <X
+                            className="h-3 w-3 cursor-pointer"
+                            onClick={() => {
+                              setFilterDoctorId('');
+                              applyFilters();
+                            }}
+                          />
+                        </Badge>
+                      )}
+                      {filterStatus && (
+                        <Badge variant="secondary" className="flex items-center gap-1">
+                          Trạng thái: {filterStatus}
+                          <X
+                            className="h-3 w-3 cursor-pointer"
+                            onClick={() => {
+                              setFilterStatus('');
+                              applyFilters();
+                            }}
+                          />
+                        </Badge>
+                      )}
+                      {(filterDateFrom || filterDateTo) && (
+                        <Badge variant="secondary" className="flex items-center gap-1">
+                          {filterDateFrom && filterDateTo
+                            ? `${filterDateFrom} - ${filterDateTo}`
+                            : filterDateFrom
+                            ? `Từ: ${filterDateFrom}`
+                            : `Đến: ${filterDateTo}`}
+                          <X
+                            className="h-3 w-3 cursor-pointer"
+                            onClick={() => {
+                              setFilterDateFrom('');
+                              setFilterDateTo('');
+                              applyFilters();
+                            }}
+                          />
+                        </Badge>
+                      )}
+                    </>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={resetFilters}
+                    disabled={loadingPrescriptions}
+                  >
+                    <X className="h-4 w-4 mr-2" />
+                    Xóa bộ lọc
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={applyFilters}
+                    disabled={loadingPrescriptions}
+                  >
+                    <Search className="h-4 w-4 mr-2" />
+                    Áp dụng
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between">
@@ -1585,6 +2186,7 @@ export default function ReceptionCreatePrescriptionPage() {
                           <TableHead className="w-[220px]">Dịch vụ</TableHead>
                           <TableHead className="w-[160px]">Mã bệnh án</TableHead>
                           <TableHead className="w-[120px]">Trạng thái</TableHead>
+                          <TableHead className="w-[100px]">Thao tác</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -1615,6 +2217,17 @@ export default function ReceptionCreatePrescriptionPage() {
                                 <Badge variant="outline" className="text-xs">
                                   {p.status || 'N/A'}
                                 </Badge>
+                              </TableCell>
+                              <TableCell>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleOpenUpdateDialog(p)}
+                                  className="flex items-center gap-1"
+                                >
+                                  <Edit className="h-3 w-3" />
+                                  Cập nhật
+                                </Button>
                               </TableCell>
                             </TableRow>
                           );
@@ -1739,8 +2352,474 @@ export default function ReceptionCreatePrescriptionPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Update Prescription Dialog */}
+      <Dialog open={updateDialogOpen} onOpenChange={setUpdateDialogOpen}>
+        <DialogContent className="sm:max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Cập nhật phiếu chỉ định</DialogTitle>
+            <DialogDescription>
+              Cập nhật trạng thái phiếu chỉ định và các dịch vụ
+            </DialogDescription>
+          </DialogHeader>
+
+          {loadingPrescriptionDetails ? (
+            <div className="flex items-center justify-center py-12">
+              <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
+              <span className="ml-2 text-gray-600">Đang tải...</span>
+            </div>
+          ) : selectedPrescriptionForUpdate ? (
+            <UpdatePrescriptionForm
+              prescription={selectedPrescriptionForUpdate as unknown as PrescriptionListItem & { 
+                services?: Array<{ 
+                  id: string; 
+                  status?: string; 
+                  doctorId?: string | null; 
+                  technicianId?: string | null; 
+                  serviceId?: string; 
+                  serviceName?: string; 
+                  order?: number;
+                  service?: { serviceCode?: string; name?: string } | null;
+                  doctor?: { id: string; auth?: { name?: string } } | null;
+                  technician?: { id: string; auth?: { name?: string } } | null;
+                }> | null;
+              }}
+              availableDoctors={availableDoctorsForUpdate}
+              loadingDoctors={loadingDoctorsForUpdate}
+              onLoadDoctors={loadAvailableDoctors}
+              onUpdate={handleUpdatePrescription}
+              updating={updatingPrescription}
+            />
+          ) : (
+            <div className="text-center py-12 text-gray-500">
+              Không có dữ liệu
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
 
+// Update Prescription Form Component
+function UpdatePrescriptionForm({
+  prescription,
+  availableDoctors,
+  loadingDoctors,
+  onLoadDoctors,
+  onUpdate,
+  updating,
+}: {
+  prescription: PrescriptionListItem & { 
+    services?: Array<{ 
+      id: string; 
+      status?: string; 
+      doctorId?: string | null; 
+      technicianId?: string | null; 
+      serviceId?: string; 
+      serviceName?: string; 
+      order?: number;
+      service?: { serviceCode?: string; name?: string } | null;
+      doctor?: { id: string; auth?: { name?: string } } | null;
+      technician?: { id: string; auth?: { name?: string } } | null;
+    }> | null;
+  };
+  availableDoctors: Record<string, DoctorOption[]>;
+  loadingDoctors: Record<string, boolean>;
+  onLoadDoctors: (prescriptionId: string, serviceId: string, prescriptionServiceId: string) => void;
+  onUpdate: (data: {
+    prescriptionStatus?: string;
+    services?: Array<{
+      prescriptionServiceId: string;
+      status?: string;
+      doctorId?: string;
+      technicianId?: string;
+    }>;
+  }) => void;
+  updating: boolean;
+}) {
+  const [prescriptionStatus, setPrescriptionStatus] = React.useState<string>(prescription.status || 'NOT_STARTED');
+  const [serviceUpdates, setServiceUpdates] = React.useState<Record<string, {
+    status?: string;
+    doctorId?: string;
+    technicianId?: string;
+  }>>({});
 
+  React.useEffect(() => {
+    // Initialize service updates
+    const updates: Record<string, { status?: string; doctorId?: string; technicianId?: string }> = {};
+    if (prescription.services) {
+      prescription.services?.forEach((ps: { id: string; status?: string; doctorId?: string | null; technicianId?: string | null }) => {
+        updates[ps.id] = {
+          status: ps.status,
+          doctorId: ps.doctorId || undefined,
+          technicianId: ps.technicianId || undefined,
+        };
+      });
+    }
+    setServiceUpdates(updates);
+  }, [prescription]);
+
+  const handleServiceStatusChange = (prescriptionServiceId: string, status: string) => {
+    setServiceUpdates(prev => ({
+      ...prev,
+      [prescriptionServiceId]: {
+        ...prev[prescriptionServiceId],
+        status,
+      },
+    }));
+  };
+
+  const handleServiceDoctorChange = (prescriptionServiceId: string, doctorId: string) => {
+    setServiceUpdates(prev => ({
+      ...prev,
+      [prescriptionServiceId]: {
+        ...prev[prescriptionServiceId],
+        doctorId: doctorId || undefined,
+        technicianId: undefined, // Clear technician when selecting doctor
+      },
+    }));
+  };
+
+  const handleServiceTechnicianChange = (prescriptionServiceId: string, technicianId: string) => {
+    setServiceUpdates(prev => ({
+      ...prev,
+      [prescriptionServiceId]: {
+        ...prev[prescriptionServiceId],
+        technicianId: technicianId || undefined,
+        doctorId: undefined, // Clear doctor when selecting technician
+      },
+    }));
+  };
+
+  const handleLoadDoctors = (serviceId: string, prescriptionServiceId: string) => {
+    if (!availableDoctors[prescriptionServiceId] && !loadingDoctors[prescriptionServiceId]) {
+      onLoadDoctors(prescription.id, serviceId, prescriptionServiceId);
+    }
+  };
+
+  const handleSubmit = () => {
+    const updateData: {
+      prescriptionStatus?: string;
+      services?: Array<{
+        prescriptionServiceId: string;
+        status?: string;
+        doctorId?: string;
+        technicianId?: string;
+      }>;
+    } = {};
+
+    // Add prescription status if changed
+    if (prescriptionStatus !== prescription.status) {
+      updateData.prescriptionStatus = prescriptionStatus;
+    }
+
+    // Add service updates
+    const serviceUpdatesArray: Array<{
+      prescriptionServiceId: string;
+      status?: string;
+      doctorId?: string;
+      technicianId?: string;
+    }> = [];
+
+    Object.entries(serviceUpdates).forEach(([prescriptionServiceId, updates]) => {
+      const originalService = prescription.services?.find((ps: { id: string; status?: string; doctorId?: string | null; technicianId?: string | null }) => ps.id === prescriptionServiceId);
+      if (!originalService) return;
+
+      const hasChanges = 
+        updates.status !== originalService.status ||
+        updates.doctorId !== (originalService.doctorId || undefined) ||
+        updates.technicianId !== (originalService.technicianId || undefined);
+
+      if (hasChanges) {
+        const updateItem: {
+          prescriptionServiceId: string;
+          status?: string;
+          doctorId?: string;
+          technicianId?: string;
+        } = {
+          prescriptionServiceId,
+          status: updates.status,
+        };
+        
+        if (updates.doctorId) {
+          updateItem.doctorId = updates.doctorId;
+        }
+        if (updates.technicianId) {
+          updateItem.technicianId = updates.technicianId;
+        }
+        
+        serviceUpdatesArray.push(updateItem);
+      }
+    });
+
+    if (serviceUpdatesArray.length > 0) {
+      updateData.services = serviceUpdatesArray;
+    }
+
+    if (updateData.prescriptionStatus || updateData.services) {
+      onUpdate(updateData);
+    } else {
+      toast.info('Không có thay đổi nào');
+    }
+  };
+
+  const prescriptionStatusOptions = [
+    { value: 'NOT_STARTED', label: 'Chưa bắt đầu' },
+    { value: 'PENDING', label: 'Đang chờ' },
+    { value: 'WAITING', label: 'Chờ phục vụ' },
+    { value: 'PREPARING', label: 'Chuẩn bị' },
+    { value: 'SERVING', label: 'Đang phục vụ' },
+    { value: 'WAITING_RESULT', label: 'Chờ kết quả' },
+    { value: 'RETURNING', label: 'Đang trả lại' },
+    { value: 'COMPLETED', label: 'Hoàn thành' },
+    { value: 'CANCELLED', label: 'Đã hủy' },
+  ];
+
+  const serviceStatusOptions = [
+    { value: 'NOT_STARTED', label: 'Chưa thanh toán' },
+    { value: 'PENDING', label: 'Đã thanh toán' },
+    { value: 'WAITING', label: 'Chờ phục vụ' },
+    { value: 'PREPARING', label: 'Chuẩn bị' },
+    { value: 'SERVING', label: 'Đang phục vụ' },
+    { value: 'WAITING_RESULT', label: 'Chờ kết quả' },
+    { value: 'RETURNING', label: 'Đã quay lại' },
+    { value: 'SKIPPED', label: 'Bị bỏ qua' },
+    { value: 'RESCHEDULED', label: 'Hẹn tiếp tục' },
+    { value: 'COMPLETED', label: 'Hoàn thành' },
+    { value: 'CANCELLED', label: 'Đã hủy' },
+  ];
+
+  return (
+    <div className="space-y-6">
+      {/* Prescription Status */}
+      <div className="space-y-2">
+        <Label>Trạng thái phiếu chỉ định</Label>
+        <Select value={prescriptionStatus} onValueChange={setPrescriptionStatus}>
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {prescriptionStatusOptions.map(option => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* Services List */}
+      <div className="space-y-4">
+        <Label>Danh sách dịch vụ</Label>
+        {prescription.services && prescription.services.length > 0 ? (
+          <div className="space-y-3">
+            {prescription.services?.map((ps: { id: string; status?: string; doctorId?: string | null; technicianId?: string | null; serviceId?: string; serviceName?: string; order?: number; service?: { serviceCode?: string; name?: string } | null; doctor?: { id: string; auth?: { name?: string } } | null; technician?: { id: string; auth?: { name?: string } } | null }) => {
+              const isCompleted = ps.status === 'COMPLETED';
+              const currentUpdate = serviceUpdates[ps.id] || {};
+              const doctors = availableDoctors[ps.id] || [];
+              const isLoadingDoctors = loadingDoctors[ps.id] || false;
+
+              return (
+                <Card key={ps.id} className="p-4">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-medium">{ps.service?.name || ps.service?.serviceCode}</div>
+                        <div className="text-xs text-gray-500">Thứ tự: {ps.order}</div>
+                      </div>
+                      <Badge variant="outline" className="text-xs">
+                        {ps.status}
+                      </Badge>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      {/* Service Status */}
+                      <div className="space-y-2">
+                        <Label className="text-xs">Trạng thái dịch vụ</Label>
+                        <Select
+                          value={currentUpdate.status || ps.status}
+                          onValueChange={(value) => handleServiceStatusChange(ps.id, value)}
+                        >
+                          <SelectTrigger className="h-9">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {serviceStatusOptions.map(option => (
+                              <SelectItem key={option.value} value={option.value}>
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      {/* Doctor/Technician Selection */}
+                      <div className="space-y-2">
+                        <Label className="text-xs">Người thực hiện</Label>
+                        <div className="flex gap-2">
+                          <Select
+                            value={
+                              currentUpdate.doctorId 
+                                ? `doctor-${currentUpdate.doctorId}` 
+                                : currentUpdate.technicianId 
+                                  ? `technician-${currentUpdate.technicianId}` 
+                                  : ps.doctorId 
+                                    ? `doctor-${ps.doctorId}` 
+                                    : ps.technicianId 
+                                      ? `technician-${ps.technicianId}` 
+                                      : ''
+                            }
+                            onValueChange={(value) => {
+                              if (value.startsWith('doctor-')) {
+                                handleServiceDoctorChange(ps.id, value.replace('doctor-', ''));
+                              } else if (value.startsWith('technician-')) {
+                                handleServiceTechnicianChange(ps.id, value.replace('technician-', ''));
+                              }
+                            }}
+                            disabled={isCompleted}
+                            onOpenChange={(open) => {
+                              if (open && !isCompleted && doctors.length === 0 && !isLoadingDoctors && ps.serviceId) {
+                                handleLoadDoctors(ps.serviceId, ps.id);
+                              }
+                            }}
+                          >
+                            <SelectTrigger className="h-9 flex-1">
+                              <SelectValue placeholder={isCompleted ? "Không thể thay đổi" : "Chọn người thực hiện"} />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {isLoadingDoctors ? (
+                                <SelectItem value="loading" disabled>
+                                  <Loader2 className="h-4 w-4 animate-spin mr-2 inline" />
+                                  Đang tải...
+                                </SelectItem>
+                              ) : (
+                                <>
+                                  {/* Current assigned person - Luôn hiển thị nếu có */}
+                                  {ps.doctorId && (
+                                    <SelectItem value={`doctor-${ps.doctorId}`}>
+                                      <Stethoscope className="h-4 w-4 inline mr-2" /> {ps.doctor?.auth?.name || 'Bác sĩ hiện tại'}
+                                    </SelectItem>
+                                  )}
+                                  {ps.technicianId && (
+                                    <SelectItem value={`technician-${ps.technicianId}`}>
+                                      <Wrench className="h-4 w-4 inline mr-2" /> {ps.technician?.auth?.name || 'Kỹ thuật viên hiện tại'}
+                                    </SelectItem>
+                                  )}
+                                  
+                                  {/* Available doctors */}
+                                  {doctors.filter(d => d.type === 'doctor').map(doctor => {
+                                    // Tránh trùng với người đang thực hiện
+                                    if (ps.doctorId === doctor.doctorId) return null;
+                                    return (
+                                      <SelectItem key={`doctor-${doctor.doctorId}`} value={`doctor-${doctor.doctorId}`}>
+                                        👨‍⚕️ {doctor.name} {doctor.boothCode && `(${doctor.boothCode})`}
+                                      </SelectItem>
+                                    );
+                                  })}
+                                  
+                                  {/* Available technicians */}
+                                  {doctors.filter(d => d.type === 'technician').map(technician => {
+                                    // Tránh trùng với người đang thực hiện
+                                    if (ps.technicianId === technician.technicianId) return null;
+                                    return (
+                                      <SelectItem key={`technician-${technician.technicianId}`} value={`technician-${technician.technicianId}`}>
+                                        🔧 {technician.name} {technician.boothCode && `(${technician.boothCode})`}
+                                      </SelectItem>
+                                    );
+                                  })}
+                                  
+                                  {/* Hiển thị thông báo nếu không có available doctors và không có người đang thực hiện */}
+                                  {doctors.length === 0 && !ps.doctorId && !ps.technicianId && (
+                                    <SelectItem value="none" disabled>
+                                      Không có người thực hiện khả dụng
+                                    </SelectItem>
+                                  )}
+                                </>
+                              )}
+                            </SelectContent>
+                          </Select>
+                          {!isCompleted && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                if (ps.serviceId) {
+                                  handleLoadDoctors(ps.serviceId, ps.id);
+                                }
+                              }}
+                              disabled={isLoadingDoctors}
+                            >
+                              <RefreshCw className={`h-4 w-4 ${isLoadingDoctors ? 'animate-spin' : ''}`} />
+                            </Button>
+                          )}
+                        </div>
+                        {isCompleted && (
+                          <p className="text-xs text-gray-500">Dịch vụ đã hoàn thành, không thể thay đổi người thực hiện</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-sm text-gray-500">Không có dịch vụ nào</p>
+        )}
+      </div>
+
+      {/* Actions */}
+      <div className="flex justify-end gap-2 pt-4 border-t">
+        <Button
+          variant="outline"
+          onClick={() => {
+            setPrescriptionStatus(prescription.status || 'NOT_STARTED');
+            const updates: Record<string, { status?: string; doctorId?: string }> = {};
+            prescription.services?.forEach((ps: { id: string; status?: string; doctorId?: string | null; technicianId?: string | null }) => {
+              updates[ps.id] = {
+                status: ps.status,
+                doctorId: ps.doctorId || undefined,
+              };
+            });
+            setServiceUpdates(updates);
+          }}
+          disabled={updating}
+        >
+          Đặt lại
+        </Button>
+        <Button
+          onClick={handleSubmit}
+          disabled={updating}
+        >
+          {updating ? (
+            <>
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              Đang cập nhật...
+            </>
+          ) : (
+            <>
+              <Save className="h-4 w-4 mr-2" />
+              Lưu thay đổi
+            </>
+          )}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export default function ReceptionCreatePrescriptionPage() {
+  return (
+    <Suspense fallback={
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-gray-900 mx-auto mb-4"></div>
+          <p className="text-gray-600">Đang tải...</p>
+        </div>
+      </div>
+    }>
+      <ReceptionCreatePrescriptionPageContent />
+    </Suspense>
+  );
+}

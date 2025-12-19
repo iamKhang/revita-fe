@@ -36,6 +36,7 @@ export default function ReceptionPatientProfilesPage() {
     relationship: string;
     emergencyContact: { name: string; phone: string; relationship: string };
   };
+  const todayStr = new Date().toISOString().slice(0, 10);
   const [editForm, setEditForm] = useState<PatientProfileForm>({
     name: '',
     dateOfBirth: '',
@@ -241,9 +242,6 @@ export default function ReceptionPatientProfilesPage() {
             <h2 className="text-2xl font-semibold text-gray-900 mb-2">
               Quản lý hồ sơ bệnh nhân
             </h2>
-            <p className="text-gray-600">
-              Chào mừng, {user?.name || user?.email}! Tìm kiếm, xem chi tiết và quản lý hồ sơ bệnh nhân
-            </p>
           </div>
           <div className="flex items-center gap-2">
             <Badge variant="outline" className="flex items-center gap-1">
@@ -268,7 +266,7 @@ export default function ReceptionPatientProfilesPage() {
             <div className="flex items-center gap-2"></div>
             <div className="flex items-center gap-2">
               <Button size="sm" onClick={handleCreateNewProfile}>
-                {selectedPatient ? 'Tạo hồ sơ cho bệnh nhân này' : 'Tạo hồ sơ độc lập'}
+                {selectedPatient ? 'Tạo hồ sơ cho bệnh nhân này' : 'Tạo hồ sơ'}
               </Button>
               <Button variant="outline" size="sm" onClick={() => {
                 setSelectedPatientProfile(null);
@@ -431,6 +429,7 @@ export default function ReceptionPatientProfilesPage() {
                 <Input 
                   type="date" 
                   value={editForm.dateOfBirth} 
+                  max={todayStr}
                   onChange={(e)=>setEditForm({...editForm, dateOfBirth: e.target.value})} 
                   required
                 />
@@ -507,6 +506,10 @@ export default function ReceptionPatientProfilesPage() {
                 }
                 if (!editForm.dateOfBirth) {
                   toast.error('Vui lòng chọn ngày sinh');
+                  return;
+                }
+                if (new Date(editForm.dateOfBirth) > new Date(todayStr)) {
+                  toast.error('Ngày sinh không được ở tương lai');
                   return;
                 }
                 if (!editForm.gender) {
@@ -597,6 +600,7 @@ export default function ReceptionPatientProfilesPage() {
                 <Input 
                   type="date" 
                   value={createForm.dateOfBirth} 
+                  max={todayStr}
                   onChange={(e)=>setCreateForm({...createForm, dateOfBirth: e.target.value})} 
                   required
                 />
@@ -674,6 +678,10 @@ export default function ReceptionPatientProfilesPage() {
                   toast.error('Vui lòng chọn ngày sinh');
                   return;
                 }
+                if (new Date(createForm.dateOfBirth) > new Date(todayStr)) {
+                  toast.error('Ngày sinh không được ở tương lai');
+                  return;
+                }
                 if (!createForm.gender) {
                   toast.error('Vui lòng chọn giới tính');
                   return;
@@ -710,7 +718,7 @@ export default function ReceptionPatientProfilesPage() {
                   toast.success(
                     patientId 
                       ? `Tạo hồ sơ liên kết với bệnh nhân ${selectedPatient?.name} thành công`
-                      : 'Tạo hồ sơ độc lập thành công'
+                      : 'Tạo hồ sơ thành công'
                   );
                   setIsCreateProfileOpen(false);
                   
@@ -740,7 +748,7 @@ export default function ReceptionPatientProfilesPage() {
               }}
               disabled={isSubmittingCreate}
             >
-              {isSubmittingCreate ? 'Đang lưu...' : (selectedPatient ? 'Tạo hồ sơ liên kết' : 'Tạo hồ sơ độc lập')}
+              {isSubmittingCreate ? 'Đang lưu...' : (selectedPatient ? 'Tạo hồ sơ liên kết' : 'Tạo hồ sơ')}
             </Button>
           </DialogFooter>
         </DialogContent>

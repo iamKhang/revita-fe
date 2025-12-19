@@ -3,6 +3,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { io, Socket } from 'socket.io-client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -29,7 +30,8 @@ import {
   QrCode,
   Camera,
   CameraOff,
-  Search
+  Search,
+  History
 } from 'lucide-react';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { serviceProcessingService } from '@/lib/services/service-processing.service';
@@ -42,22 +44,72 @@ import {
   WorkSession,
   GetMyServicesResponse
 } from '@/lib/types/service-processing';
-import { UpdateResultsDialog } from '@/components/service-processing/UpdateResultsDialog';
 
-// Helper function to format UTC time directly (no timezone conversion)
-// This ensures consistent display: send 08:00 UTC → store 08:00 UTC → display 08:00
-const formatUTCTime = (date: Date | string, includeSeconds = false): string => {
-  const d = typeof date === 'string' ? new Date(date) : date;
-  const hours = String(d.getUTCHours()).padStart(2, '0');
-  const minutes = String(d.getUTCMinutes()).padStart(2, '0');
-  if (includeSeconds) {
-    const seconds = String(d.getUTCSeconds()).padStart(2, '0');
-    return `${hours}:${minutes}:${seconds}`;
+// Extended type for PrescriptionService with prescription info
+type ServiceWithPrescription = PrescriptionService & {
+  prescription?: {
+    id: string;
+    prescriptionCode: string;
+    status: string;
+    patientProfile: {
+      id: string;
+      name: string;
+      dateOfBirth: string;
+      gender: string;
+    };
+  };
+};
+import { UpdateResultsDialog } from '@/components/service-processing/UpdateResultsDialog';
+import { CreatePrescriptionDialog } from '@/components/service-processing/CreatePrescriptionDialog';
+
+// Helper: format time in Vietnam timezone (UTC+7) for display.
+// Strip trailing Z in case backend returns UTC string but we need wall-clock display.
+const parseAsLocalDate = (value: Date | string): Date => {
+  if (value instanceof Date) return value;
+  if (typeof value === 'string') {
+    const normalized = value.endsWith('Z') ? value.slice(0, -1) : value;
+    return new Date(normalized);
   }
-  return `${hours}:${minutes}`;
+  return new Date(value);
+};
+
+const formatVNTime = (date: Date | string, includeSeconds = false): string => {
+  const d = parseAsLocalDate(date);
+  const formatter = new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(includeSeconds ? { second: '2-digit' } : {})
+  });
+  return formatter.format(d);
+};
+
+// Get current timestamp in Vietnam timezone (wall-clock UTC+7)
+const getNowInVietnamMs = (): number => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+    .formatToParts(new Date())
+    .reduce<Record<string, string>>((acc, part) => {
+      if (part.type !== 'literal') acc[part.type] = part.value;
+      return acc;
+    }, {});
+
+  return new Date(
+    `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`
+  ).getTime();
 };
 
 export default function ServiceProcessingPage() {
+  const router = useRouter();
   const { user } = useAuth();
   const [prescriptionCode, setPrescriptionCode] = useState('');
   // const [loading, setLoading] = useState(false);
@@ -87,10 +139,14 @@ export default function ServiceProcessingPage() {
     services: Array<{ prescriptionId: string; serviceId: string; serviceName: string; order: number; status: string }>;
   } | null>(null);
   const [shouldReschedule, setShouldReschedule] = useState(false);
+  const [createPrescriptionDialogOpen, setCreatePrescriptionDialogOpen] = useState(false);
+  const [selectedServiceForPrescription, setSelectedServiceForPrescription] = useState<ServiceWithPrescription | null>(null);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [todaySessions, setTodaySessions] = useState<WS[]>([]);
   const [processingSessionId, setProcessingSessionId] = useState<string | null>(null);
   const [socket, setSocket] = useState<Socket | null>(null);
+  const [doctorSocket, setDoctorSocket] = useState<Socket | null>(null);
+  const [technicianSocket, setTechnicianSocket] = useState<Socket | null>(null);
   const [queue, setQueue] = useState<{
     patients: Array<{
       patientProfileId: string;
@@ -108,9 +164,6 @@ export default function ServiceProcessingPage() {
   // Load work session and my services on mount
   useEffect(() => {
     if (user?.id) {
-      console.log('User authenticated:', user);
-      console.log('Loading service processing data...');
-
       loadMyServices();
       // Load waiting queue
       (async () => {
@@ -122,35 +175,32 @@ export default function ServiceProcessingPage() {
         }
       })();
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
   // Socket connection and event listeners
   useEffect(() => {
-    console.log('Socket connection and event listeners');
     if (!user?.id) return;
 
     // Only connect if Socket.IO URL is configured
     const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL;
     if (!socketUrl) {
-      console.log('[Socket] NEXT_PUBLIC_SOCKET_URL not configured, skipping socket connection');
       return;
     }
-
-    console.log('🔄 [Socket] Đang bắt đầu kết nối...');
-    console.log('📍 [Socket] URL:', socketUrl);
-    console.log('👨‍⚕️ [Socket] Doctor ID:', user.id);
-    console.log('⏳ [Socket] Trạng thái: Đang kết nối...');
-
-    // Connect to socket with error handling
-    const newSocket = io(socketUrl, {
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: 3,
-      reconnectionDelay: 1000,
-      timeout: 5000,
-    });
-    setSocket(newSocket);
+    
+    // Extract base URL by removing any existing namespace
+    // If URL is http://localhost:3000/doctors, base will be http://localhost:3000
+    let baseSocketUrl = socketUrl.replace(/\/$/, ''); // Remove trailing slash
+    // Remove common namespace paths if they exist
+    baseSocketUrl = baseSocketUrl.replace(/\/(doctors|technicians|counters|booths|clinic-rooms)$/, '');
+    
+    // Validate URL format
+    try {
+      new URL(baseSocketUrl);
+    } catch (e) {
+      console.error('Invalid Socket.IO URL format:', baseSocketUrl);
+      toast.error('Cấu hình Socket.IO URL không hợp lệ');
+      return;
+    }
 
     // Helper function to extract data from wrapper (if exists)
     const extractEventData = (payload: any) => {
@@ -161,34 +211,16 @@ export default function ServiceProcessingPage() {
       return payload;
     };
 
-    // Register event listeners BEFORE connecting to ensure they're ready
-    // 1. new_prescription_patient: Có bệnh nhân mới với prescription
-    newSocket.on('new_prescription_patient', (payload) => {
+    // Shared event handler for both doctor and technician
+    const handleNewPrescriptionPatient = (payload: any) => {
       const data = extractEventData(payload);
-      console.log('[DOCTOR SOCKET] ✅ RECEIVED new_prescription_patient - Full payload:', payload);
-      console.log('[DOCTOR SOCKET] new_prescription_patient - Extracted data:', data);
-      console.log('[DOCTOR SOCKET] Patient:', data.patientName, `(${data.patientProfileId})`);
-      console.log('[DOCTOR SOCKET] Prescription:', data.prescriptionCode);
-      console.log('[DOCTOR SOCKET] Services:', data.services?.length || data.serviceIds?.length || 0, 'services');
-      console.log('[DOCTOR SOCKET] Timestamp:', payload.timestamp || data.timestamp);
-      
       toast.info(`🔔 Có bệnh nhân mới: ${data.patientName} (${data.prescriptionCode})`);
       // Reload queue when new patient arrives
       serviceProcessingService.getWaitingQueue().then(setQueue).catch(console.error);
-    });
+    };
 
-    // 2. patient_action: Bệnh nhân được gọi hoặc bỏ qua
-    newSocket.on('patient_action', (payload) => {
+    const handlePatientAction = (payload: any) => {
       const data = extractEventData(payload);
-      console.log('[DOCTOR SOCKET] ✅ RECEIVED patient_action - Full payload:', payload);
-      console.log('[DOCTOR SOCKET] patient_action - Extracted data:', data);
-      console.log('[DOCTOR SOCKET] Patient:', data.patientName, `(${data.patientProfileId})`);
-      console.log('[DOCTOR SOCKET] Action:', data.action);
-      console.log('[DOCTOR SOCKET] Prescription:', data.prescriptionCode);
-      console.log('[DOCTOR SOCKET] Current Patient:', data.currentPatient);
-      console.log('[DOCTOR SOCKET] Next Patient:', data.nextPatient);
-      console.log('[DOCTOR SOCKET] Preparing Patient:', data.preparingPatient);
-      console.log('[DOCTOR SOCKET] Timestamp:', payload.timestamp || data.timestamp);
       
       if (data.action === 'CALLED') {
         toast.info(`📢 Bệnh nhân đã được gọi: ${data.patientName}`);
@@ -198,182 +230,137 @@ export default function ServiceProcessingPage() {
       
       // Reload queue when patient action occurs
       serviceProcessingService.getWaitingQueue().then(setQueue).catch(console.error);
-    });
+    };
 
-    // 3. patient_status_changed: Trạng thái bệnh nhân thay đổi
-    // Try both lowercase and uppercase event names
     const handlePatientStatusChanged = (payload: any) => {
-      console.log('[DOCTOR SOCKET] 🎯 LISTENER TRIGGERED: patient_status_changed');
-      console.log('[DOCTOR SOCKET] Raw payload type:', typeof payload);
-      console.log('[DOCTOR SOCKET] Raw payload:', payload);
-      
       const data = extractEventData(payload);
-      console.log('[DOCTOR SOCKET] ✅ RECEIVED patient_status_changed - Full payload:', payload);
-      console.log('[DOCTOR SOCKET] patient_status_changed - Extracted data:', data);
       
       if (!data || !data.patientName) {
-        console.error('[DOCTOR SOCKET] ⚠️ WARNING: Invalid data structure!', data);
+        console.error('Invalid socket data structure:', data);
         return;
       }
-      
-      console.log('[DOCTOR SOCKET] Patient:', data.patientName, `(${data.patientProfileId})`);
-      console.log('[DOCTOR SOCKET] Status change:', data.oldStatus, '→', data.newStatus);
-      console.log('[DOCTOR SOCKET] Prescription:', data.prescriptionCode);
-      console.log('[DOCTOR SOCKET] Timestamp:', payload.timestamp || data.timestamp);
       
       // Reload queue when patient status changes (no toast to avoid spam)
       serviceProcessingService.getWaitingQueue().then(setQueue).catch(console.error);
     };
 
-    newSocket.on('patient_status_changed', handlePatientStatusChanged);
-    // Also try uppercase version in case backend sends it that way
-    newSocket.on('PATIENT_STATUS_CHANGED', handlePatientStatusChanged);
-
-    console.log('✅ [Socket] Event listeners đã được đăng ký: new_prescription_patient, patient_action, patient_status_changed');
-
-    // Debug: Add a catch-all listener to see ALL incoming events
-    // This will help us debug if events are being received but not handled
-    (newSocket as any).onAny((eventName: string, ...args: any[]) => {
-      console.log('🔍 [Socket DEBUG] ════════════════════════════════════');
-      console.log('🔍 [Socket DEBUG] Received ANY event:', eventName);
-      console.log('🔍 [Socket DEBUG] Args:', args);
-      console.log('🔍 [Socket DEBUG] Args length:', args.length);
-      if (args.length > 0) {
-        try {
-          console.log('🔍 [Socket DEBUG] First arg:', JSON.stringify(args[0], null, 2));
-        } catch (e) {
-          console.log('🔍 [Socket DEBUG] First arg (cannot stringify):', args[0]);
-        }
-      }
-      console.log('🔍 [Socket DEBUG] ════════════════════════════════════');
+    // Connect to DOCTOR namespace
+    const doctorSocketUrl = `${baseSocketUrl}/doctors`;
+    const newDoctorSocket = io(doctorSocketUrl, {
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: 3,
+      reconnectionDelay: 1000,
+      timeout: 5000,
     });
+    setDoctorSocket(newDoctorSocket);
 
-    // Also try listening to common variations of the event name
-    const tryListenToEvent = (eventName: string) => {
-      newSocket.on(eventName, (data: any) => {
-        console.log(`🔍 [Socket DEBUG] ✅ Received event with name: ${eventName}`, data);
-      });
-    };
-
-    // Try all possible event name variations
-    tryListenToEvent('patient_status_changed');
-    tryListenToEvent('PATIENT_STATUS_CHANGED');
-    tryListenToEvent('patient-status-changed');
-    tryListenToEvent('PATIENT-STATUS-CHANGED');
-    tryListenToEvent('patientStatusChanged');
-    tryListenToEvent('PatientStatusChanged');
-
-    // Log connection state changes
-    newSocket.on('connecting', () => {
-      console.log('🔄 [Socket] Đang kết nối... (connecting event)');
+    // Connect to TECHNICIAN namespace
+    const technicianSocketUrl = `${baseSocketUrl}/technicians`;
+    const newTechnicianSocket = io(technicianSocketUrl, {
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: 3,
+      reconnectionDelay: 1000,
+      timeout: 5000,
     });
+    setTechnicianSocket(newTechnicianSocket);
+
+    // Keep backward compatibility - set main socket to doctor socket
+    setSocket(newDoctorSocket);
+
+    // Register event listeners for DOCTOR socket
+    newDoctorSocket.on('new_prescription_patient', handleNewPrescriptionPatient);
+    newDoctorSocket.on('patient_action', handlePatientAction);
+    newDoctorSocket.on('patient_status_changed', handlePatientStatusChanged);
+    newDoctorSocket.on('PATIENT_STATUS_CHANGED', handlePatientStatusChanged);
+
+    // Register event listeners for TECHNICIAN socket
+    newTechnicianSocket.on('new_prescription_patient', handleNewPrescriptionPatient);
+    newTechnicianSocket.on('patient_action', handlePatientAction);
+    newTechnicianSocket.on('patient_status_changed', handlePatientStatusChanged);
+    newTechnicianSocket.on('PATIENT_STATUS_CHANGED', handlePatientStatusChanged);
 
     // Handle connection errors gracefully
-    newSocket.on('connect_error', (error) => {
-      console.error('❌ [Socket] LỖI kết nối:', error.message);
-      console.error('📍 [Socket] URL thất bại:', socketUrl);
-      console.error('❌ [Socket] Trạng thái: Kết nối thất bại');
-      // Don't show error toast, just log it
+    newDoctorSocket.on('connect_error', (error) => {
+      console.error('Doctor socket connection error:', error.message);
     });
 
-    newSocket.on('connect', () => {
-      // Verify connection is actually established
-      if (!newSocket.connected) {
-        console.error('⚠️ [Socket] WARNING: connect event fired but socket.connected is false!');
+    newTechnicianSocket.on('connect_error', (error) => {
+      console.error('Technician socket connection error:', error.message);
+    });
+
+    // Handle DOCTOR socket connection
+    newDoctorSocket.on('connect', () => {
+      if (!newDoctorSocket.connected) {
+        console.error('Doctor socket connect event fired but socket.connected is false');
         return;
       }
 
-      const socketId = newSocket.id;
+      const socketId = newDoctorSocket.id;
       if (!socketId) {
-        console.error('⚠️ [Socket] WARNING: connect event fired but socket.id is missing!');
+        console.error('Doctor socket connect event fired but socket.id is missing');
+        return;
+      }
+      
+      // Join doctor room after successful connection
+      newDoctorSocket.emit('join_doctor', { doctorId: user.id });
+    });
+
+    // Handle TECHNICIAN socket connection
+    newTechnicianSocket.on('connect', () => {
+      if (!newTechnicianSocket.connected) {
+        console.error('Technician socket connect event fired but socket.connected is false');
         return;
       }
 
-      const transport = newSocket.io.engine.transport.name;
-      // Extract namespace from URL (everything after the base URL)
-      const namespace = socketUrl.includes('/') && socketUrl.split('/').length > 3 
-        ? '/' + socketUrl.split('/').slice(3).join('/')
-        : '/';
+      const socketId = newTechnicianSocket.id;
+      if (!socketId) {
+        console.error('Technician socket connect event fired but socket.id is missing');
+        return;
+      }
       
-      console.log('✅ [Socket] Đã kết nối thành công!');
-      console.log('✅ [Socket] socket.connected =', newSocket.connected);
-      console.log('📍 [Socket] URL:', socketUrl);
-      console.log('🆔 [Socket] Socket ID:', socketId);
-      console.log('🚀 [Socket] Transport:', transport);
-      console.log('📡 [Socket] Namespace:', namespace);
-      console.log('👨‍⚕️ [Socket] Doctor ID:', user.id);
-      console.log('🏥 [Socket] Room: doctor_room (doctorId: ' + user.id + ')');
-      console.log('✅ [Socket] Trạng thái: Đã kết nối và sẵn sàng');
-      
-      toast.success('Đã kết nối Socket.IO - Đang lắng nghe cập nhật realtime');
-      // Join doctor room only after successful connection
-      newSocket.emit('join_doctor', { doctorId: user.id });
-      console.log('📤 [Socket] Emitted join_doctor with doctorId:', user.id);
-      // Show notification that we're listening (don't wait for server confirmation)
-      toast.info('Đã tham gia phòng bác sĩ - Sẵn sàng nhận thông báo');
+      // Join technician room after successful connection
+      newTechnicianSocket.emit('join_technician', { technicianId: user.id });
     });
 
-    // Listen for successful room join confirmation (if server sends it)
-    newSocket.on('joined_doctor', (data) => {
-      console.log('✅ [Socket] Server xác nhận đã tham gia phòng bác sĩ');
-      console.log('📥 [Socket] Server response:', data);
-      console.log('👨‍⚕️ [Socket] Doctor ID:', user.id);
-      console.log('🔍 [Socket DEBUG] Expected room: doctor:' + user.id);
-      console.log('🔍 [Socket DEBUG] Socket ID:', newSocket.id);
-      console.log('🔍 [Socket DEBUG] Socket connected:', newSocket.connected);
-      
-      // After joining room, verify we can receive events
-      // Try emitting a test event to see if room join worked
-      console.log('🔍 [Socket DEBUG] Room join confirmed. Waiting for events...');
-      console.log('🔍 [Socket DEBUG] All registered listeners:', (newSocket as any)._callbacks || 'N/A');
-      
-      // Server confirmed join - this is optional, we already showed notification on connect
-    });
-
-    newSocket.on('disconnect', (reason) => {
-      console.log('❌ [Socket] Đã ngắt kết nối');
-      console.log('📍 [Socket] URL:', socketUrl);
-      console.log('📛 [Socket] Lý do:', reason);
+    // Handle disconnect events
+    newDoctorSocket.on('disconnect', (reason) => {
       if (reason === 'io server disconnect') {
-        // Server disconnected, show notification
-        toast.warning('Mất kết nối Socket.IO - Đang thử kết nối lại...');
+        toast.warning('Mất kết nối Socket.IO (Bác sĩ) - Đang thử kết nối lại...');
+      }
+    });
+
+    newTechnicianSocket.on('disconnect', (reason) => {
+      if (reason === 'io server disconnect') {
+        toast.warning('Mất kết nối Socket.IO (Kỹ thuật viên) - Đang thử kết nối lại...');
       }
     });
 
     // Handle reconnection success
-    newSocket.on('reconnect', (attemptNumber) => {
-      const socketId = newSocket.id;
-      const transport = newSocket.io.engine.transport.name;
-      // Extract namespace from URL (everything after the base URL)
-      const namespace = socketUrl.includes('/') && socketUrl.split('/').length > 3 
-        ? '/' + socketUrl.split('/').slice(3).join('/')
-        : '/';
-      
-      console.log('🔄 [Socket] Đã kết nối lại thành công!');
-      console.log('📍 [Socket] URL:', socketUrl);
-      console.log('🆔 [Socket] Socket ID:', socketId);
-      console.log('🚀 [Socket] Transport:', transport);
-      console.log('📡 [Socket] Namespace:', namespace);
-      console.log('👨‍⚕️ [Socket] Doctor ID:', user.id);
-      console.log('🔢 [Socket] Reconnected after', attemptNumber, 'attempts');
-      
-      toast.success('Đã kết nối lại Socket.IO - Đang lắng nghe cập nhật');
-      // Rejoin doctor room after reconnection
-      newSocket.emit('join_doctor', { doctorId: user.id });
-      console.log('📤 [Socket] Re-emitted join_doctor with doctorId:', user.id);
+    newDoctorSocket.on('reconnect', () => {
+      newDoctorSocket.emit('join_doctor', { doctorId: user.id });
+    });
+
+    newTechnicianSocket.on('reconnect', () => {
+      newTechnicianSocket.emit('join_technician', { technicianId: user.id });
     });
 
     // Cleanup on unmount
     return () => {
-      if (newSocket.connected) {
-        newSocket.disconnect();
+      if (newDoctorSocket.connected) {
+        newDoctorSocket.disconnect();
+      }
+      if (newTechnicianSocket.connected) {
+        newTechnicianSocket.disconnect();
       }
       setSocket(null);
+      setDoctorSocket(null);
+      setTechnicianSocket(null);
     };
   }, [user?.id]);
-
-  const sortByStartTime = (a: WS, b: WS) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
-
+  const sortByStartTime = (a: WS, b: WS) =>
+    parseAsLocalDate(a.startTime).getTime() - parseAsLocalDate(b.startTime).getTime();
   const toggleTodaySessions = async () => {
     try {
       if (!sessionsOpen) {
@@ -391,7 +378,7 @@ export default function ServiceProcessingPage() {
   const findFirstApproved = (sessions: WS[]) => sessions.find(ws => ws.status === 'APPROVED');
   const getFirstStartableApproved = (sessions: WS[]) => sessions.find(ws => ws.status === 'APPROVED' && !isOverdue(ws));
 
-  const isOverdue = (ws: WS) => new Date().getTime() > new Date(ws.endTime).getTime();
+  const isOverdue = (ws: WS) => getNowInVietnamMs() > parseAsLocalDate(ws.endTime).getTime();
 
   const onStartSession = async (ws: WS) => {
     if (!window.confirm('Bạn có muốn bắt đầu phiên làm việc này không?')) return;
@@ -432,8 +419,6 @@ export default function ServiceProcessingPage() {
         limit: 50,
         offset: 0
       });
-      console.log('My services response:', response);
-      console.log('Response services:', response.services);
       
       if (response && response.services) {
         setMyServices(response.services);
@@ -452,31 +437,95 @@ export default function ServiceProcessingPage() {
   const handleCallNextPatient = async () => {
     setCallingNext(true);
     try {
-      await serviceProcessingService.callNextPatient();
+      const response = await serviceProcessingService.callNextPatient();
+      
+      // Check if response indicates success
+      if (response && typeof response === 'object' && 'success' in response) {
+        if (response.success) {
+          toast.success(response.message || 'Đã gọi bệnh nhân tiếp theo');
+        } else {
+          toast.warning(response.message || 'Không thể gọi bệnh nhân tiếp theo');
+        }
+      } else {
       toast.success('Đã gọi bệnh nhân tiếp theo');
+      }
+      
+      // Small delay to ensure backend has processed the update
+      await new Promise(resolve => setTimeout(resolve, 300));
+      
       // Reload queue after calling
       const q = await serviceProcessingService.getWaitingQueue();
       setQueue(q);
+      
+      // Also reload my services to reflect status changes
+      await loadMyServices();
     } catch (error: any) {
       console.error('Error calling next patient:', error);
-      toast.error(error.response?.data?.message || 'Không thể gọi bệnh nhân tiếp theo');
+      const errorMessage = error.response?.data?.message || error.message || 'Không thể gọi bệnh nhân tiếp theo';
+      toast.error(errorMessage);
+      
+      // Still try to reload queue even on error
+      try {
+        const q = await serviceProcessingService.getWaitingQueue();
+        setQueue(q);
+      } catch (reloadError) {
+        console.error('Error reloading queue after error:', reloadError);
+      }
     } finally {
       setCallingNext(false);
     }
   };
 
   const handleSkipPatient = async (prescriptionId: string, serviceId: string) => {
+    // Kiểm tra số lượng bệnh nhân trước khi skip
+    if (queue && queue.totalCount <= 1) {
+      toast.warning('Không thể bỏ qua bệnh nhân này vì đây là bệnh nhân duy nhất trong hàng chờ');
+      return;
+    }
+
+    // Kiểm tra xem bệnh nhân có đang SERVING không
+    const patient = queue?.patients.find(p => 
+      p.services.some(s => s.prescriptionId === prescriptionId && s.serviceId === serviceId)
+    );
+    if (patient && (patient.overallStatus === 'SERVING' || patient.services.some(s => s.status === 'SERVING'))) {
+      toast.warning('Không thể bỏ qua bệnh nhân đang được phục vụ');
+      return;
+    }
+
     const skipKey = `${prescriptionId}-${serviceId}`;
     setSkippingPatient(skipKey);
     try {
-      await serviceProcessingService.skipPatient(prescriptionId, serviceId);
-      toast.success('Đã bỏ qua bệnh nhân');
-      // Reload queue after skipping
-      const q = await serviceProcessingService.getWaitingQueue();
-      setQueue(q);
+      const result: any = await serviceProcessingService.skipPatient(prescriptionId, serviceId);
+      
+      // Kiểm tra response từ backend
+      if (result && typeof result === 'object' && 'success' in result) {
+        if (result.success === false) {
+          toast.warning((result as any).message || 'Không thể bỏ qua bệnh nhân');
+        } else {
+          toast.success((result as any).message || 'Đã bỏ qua bệnh nhân');
+          // Đợi một chút để backend xử lý xong việc rebuild queue
+          await new Promise(resolve => setTimeout(resolve, 300));
+          // Reload queue after skipping để cập nhật thứ tự mới
+          const q = await serviceProcessingService.getWaitingQueue();
+          setQueue(q);
+        }
+      } else {
+        toast.success('Đã bỏ qua bệnh nhân');
+        // Đợi một chút để backend xử lý xong việc rebuild queue
+        await new Promise(resolve => setTimeout(resolve, 300));
+        // Reload queue after skipping để cập nhật thứ tự mới
+        const q = await serviceProcessingService.getWaitingQueue();
+        setQueue(q);
+      }
     } catch (error: any) {
       console.error('Error skipping patient:', error);
-      toast.error(error.response?.data?.message || 'Không thể bỏ qua bệnh nhân');
+      const errorMessage = error.response?.data?.message || 'Không thể bỏ qua bệnh nhân';
+      // Nếu là lỗi về số lượng bệnh nhân, hiển thị warning thay vì error
+      if (errorMessage.includes('duy nhất') || errorMessage.includes('1 bệnh nhân')) {
+        toast.warning(errorMessage);
+      } else {
+        toast.error(errorMessage);
+      }
     } finally {
       setSkippingPatient(null);
     }
@@ -535,7 +584,6 @@ export default function ServiceProcessingPage() {
     const trimmed = (text || '').trim();
     if (!trimmed) return;
     
-    console.log('[QR] Raw:', text);
     const upper = trimmed.toUpperCase();
     
     // Parse mã prescription code từ format: PRE:PRE-xxx|... hoặc PRE-xxx|... hoặc PR-xxx|...
@@ -559,7 +607,6 @@ export default function ServiceProcessingPage() {
       prescriptionCode = codeParts[0]?.trim() || trimmed;
     }
     
-    console.log('[QR] Parsed prescription code:', prescriptionCode);
     setScanHint(`Đã quét mã: ${prescriptionCode.slice(0, 24)}${prescriptionCode.length > 24 ? '...' : ''}`);
     
     // Kiểm tra nếu mã bắt đầu bằng PRE hoặc PR
@@ -626,7 +673,6 @@ export default function ServiceProcessingPage() {
       qrMediaStreamRef.current = stream;
       const video = qrVideoRef.current;
       if (!video) {
-        console.warn('[QR] videoRef.current is null');
         return;
       }
       
@@ -641,7 +687,6 @@ export default function ServiceProcessingPage() {
         });
       }
       
-      console.log('[QR] Video ready');
       setScanHint('Camera đã sẵn sàng. Đưa mã QR vào khung...');
 
       // Try BarcodeDetector first
@@ -653,7 +698,6 @@ export default function ServiceProcessingPage() {
       const isBarcodeDetectorSupported = typeof BD !== 'undefined';
       
       if (isBarcodeDetectorSupported) {
-        console.log('[QR] Trying BarcodeDetector...');
         setUsingHtml5Qrcode(false);
         let detector: BarcodeDetectorInterface | null = null;
         try {
@@ -662,12 +706,10 @@ export default function ServiceProcessingPage() {
           try {
             detector = new BD();
           } catch (e) {
-            console.log('[QR] BarcodeDetector init failed, will use fallback:', e);
           }
         }
         
         if (detector) {
-          console.log('[QR] BarcodeDetector initialized');
           const tick = async () => {
             if (!qrScanningRef.current || !qrVideoRef.current) {
               return;
@@ -686,7 +728,6 @@ export default function ServiceProcessingPage() {
                   } else {
                     qrLastScanRef.current = norm;
                     qrLastScanTsRef.current = now;
-                    console.log('[QR] Found QR code:', norm);
                     await handleQrText(norm);
                   }
                 }
@@ -707,7 +748,6 @@ export default function ServiceProcessingPage() {
       }
       
       // Fallback to html5-qrcode
-      console.log('[QR] Using html5-qrcode fallback...');
       try {
         setScannerSupported(true);
         setUsingHtml5Qrcode(true);
@@ -736,7 +776,6 @@ export default function ServiceProcessingPage() {
           
           qrLastScanRef.current = norm;
           qrLastScanTsRef.current = now;
-          console.log('[QR] Found QR code (html5-qrcode):', norm);
           await handleQrText(norm);
         };
         
@@ -791,7 +830,6 @@ export default function ServiceProcessingPage() {
         }
         
         setScanHint('Đưa mã QR vào trong khung...');
-        console.log('[QR] html5-qrcode started successfully');
       } catch (html5Error) {
         console.error('[QR] html5-qrcode failed:', html5Error);
         setScannerSupported(false);
@@ -901,11 +939,8 @@ export default function ServiceProcessingPage() {
         note
       });
 
-      console.log('🔄 Service status updated:', response);
-
       // Handle next service if exists (workflow progression)
       if (response.nextService) {
-        console.log('➡️ Next service activated:', response.nextService);
         toast.info(`Service tiếp theo đã được kích hoạt: ${response.nextService.service.name}`);
       }
 
@@ -974,14 +1009,10 @@ export default function ServiceProcessingPage() {
       }
       
       try {
-        console.log('▶️ Quick starting individual service:', { prescriptionServiceId });
         const response = await serviceProcessingService.startService(prescriptionServiceId);
-
-        console.log('✅ Individual service started successfully:', response);
 
         // Handle next service if exists
         if (response.nextService) {
-          console.log('➡️ Next service activated:', response.nextService);
           toast.info(`Service tiếp theo đã được kích hoạt: ${response.nextService.service.name}`);
         }
 
@@ -1011,8 +1042,6 @@ export default function ServiceProcessingPage() {
       return;
     }
 
-    console.log(`▶️ Starting ${waitingServices.length} services for patient: ${patient.patientName}`);
-
     // Set updating state for all services
     waitingServices.forEach((service: any) => {
       setUpdatingService(getPrescriptionServiceId(service));
@@ -1024,7 +1053,6 @@ export default function ServiceProcessingPage() {
         if (!service.id) {
           throw new Error(`Service ${service.service.name} không có ID`);
         }
-        console.log(`▶️ Starting service: ${service.service.name} (prescriptionServiceId: ${service.id})`);
         return serviceProcessingService.startService(service.id);
       });
 
@@ -1034,18 +1062,11 @@ export default function ServiceProcessingPage() {
       let successCount = 0;
       let errorCount = 0;
 
-      responses.forEach((result: any, index: number) => {
-        const service = waitingServices[index];
+      responses.forEach((result: any) => {
         if (result.status === 'fulfilled') {
-          console.log(`✅ Service started: ${service.service.name}`, result.value);
           successCount++;
-
-          // Handle next service if exists
-          if (result.value.nextService) {
-            console.log('➡️ Next service activated:', result.value.nextService);
-          }
         } else {
-          console.error(`❌ Failed to start service: ${service.service.name}`, result.reason);
+          console.error('Failed to start service:', result.reason);
           errorCount++;
         }
       });
@@ -1128,7 +1149,6 @@ export default function ServiceProcessingPage() {
 
       case 'complete':
         if (status === 'SERVING' && service.id) {
-          console.log('⏳ Moving service to WAITING_RESULT:', { prescriptionServiceId: service.id });
           handleUpdateServiceStatus(service.id, 'WAITING_RESULT', 'Chờ kết quả');
         } else if (!service.id) {
           toast.error('Không tìm thấy ID dịch vụ. Vui lòng làm mới trang.');
@@ -1137,12 +1157,6 @@ export default function ServiceProcessingPage() {
 
       case 'uploadResults':
         if (status === 'WAITING_RESULT' || status === 'SERVING') {
-          console.log('🔍 Opening results dialog for service:', {
-            prescriptionId,
-            serviceId,
-            status,
-            action
-          });
           handleOpenResultsDialog(service);
         }
         break;
@@ -1187,11 +1201,8 @@ export default function ServiceProcessingPage() {
 
     setUpdatingService(serviceKey);
     try {
-      console.log('⏳ Moving service to WAITING_RESULT:', { prescriptionServiceId });
       // Chuyển sang trạng thái chờ kết quả
       const response = await serviceProcessingService.completeService(prescriptionServiceId);
-
-      console.log('🎯 Service moved to WAITING_RESULT successfully:', response);
 
       // Refresh data
       if (prescription) {
@@ -1209,10 +1220,49 @@ export default function ServiceProcessingPage() {
     }
   };
 
-  const handleOpenResultsDialog = (service: PrescriptionService, reschedule = false) => {
+  const handleOpenResultsDialog = async (service: PrescriptionService, reschedule = false) => {
+    // If service is SERVING, first move it to WAITING_RESULT before opening dialog
+    if (service.status === 'SERVING' && service.id) {
+      try {
+        await handleUpdateServiceStatus(service.id, 'WAITING_RESULT', 'Chờ kết quả');
+        
+        // Reload service data to get updated status
+        if (prescription) {
+          const scanResponse = await serviceProcessingService.scanPrescription(prescription.prescriptionCode);
+          const updatedService = scanResponse.prescription.services.find(s => s.id === service.id);
+          if (updatedService) {
+            setSelectedService(updatedService);
+            setShouldReschedule(reschedule);
+            setResultsDialogOpen(true);
+            return;
+          }
+        }
+        
+        // If not found in prescription, try myServices
+        await loadMyServices();
+        const updatedService = myServices.find(s => s.id === service.id);
+        if (updatedService) {
+          setSelectedService(updatedService);
+          setShouldReschedule(reschedule);
+          setResultsDialogOpen(true);
+          return;
+        }
+        
+        // Fallback: use original service but update status locally
+        setSelectedService({ ...service, status: 'WAITING_RESULT' });
+        setShouldReschedule(reschedule);
+        setResultsDialogOpen(true);
+      } catch (error: any) {
+        console.error('Error moving service to WAITING_RESULT:', error);
+        toast.error(error.response?.data?.message || 'Không thể chuyển dịch vụ sang chờ kết quả');
+        return;
+      }
+    } else {
+      // Service is already WAITING_RESULT or other status, open dialog directly
     setSelectedService(service);
     setShouldReschedule(reschedule);
     setResultsDialogOpen(true);
+    }
   };
 
   // Handle opening results dialog from queue patient
@@ -1267,7 +1317,6 @@ export default function ServiceProcessingPage() {
 
   const handleResultsUpdate = async () => {
     try {
-      console.log('📝 Updating service results...');
       // Refresh data after results update
       if (prescription) {
         const response = await serviceProcessingService.scanPrescription(prescription.prescriptionCode);
@@ -1285,10 +1334,8 @@ export default function ServiceProcessingPage() {
       
       // Reset selected patient for results
       setSelectedPatientForResults(null);
-      
-      console.log('✅ Service results updated successfully');
     } catch (error: any) {
-      console.error('❌ Error refreshing data after results update:', error);
+      console.error('Error refreshing data after results update:', error);
     }
   };
 
@@ -1446,7 +1493,6 @@ export default function ServiceProcessingPage() {
         <div className="space-y-2 mb-3">
           {patient.services.map((service) => {
             const serviceKey = getPrescriptionServiceId(service);
-            console.log(`🔍 Service: ${service.service.name}, Status: ${service.status}, Key: ${serviceKey}`);
             return (
               <div key={serviceKey} className="flex items-center justify-between p-2 bg-gray-50 rounded-md">
               <div className="flex items-center gap-2">
@@ -1459,9 +1505,6 @@ export default function ServiceProcessingPage() {
 
                   {service.status === 'SERVING' && (
                     <>
-                      {/* Debug */}
-                      {console.log(`🔍 SERVING Service: ${service.service.name}, onQuickComplete: ${!!onQuickComplete}, onUpdateResults: ${!!onUpdateResults}`)}
-
             <Button
               size="sm"
                         onClick={() => {
@@ -1469,7 +1512,6 @@ export default function ServiceProcessingPage() {
                             toast.error('Không tìm thấy ID dịch vụ. Vui lòng làm mới trang.');
                             return;
                           }
-                          console.log('⏳ Updating status to WAITING_RESULT:', { prescriptionServiceId: service.id });
                           handleUpdateServiceStatus(service.id, 'WAITING_RESULT', 'Chờ kết quả');
                         }}
                         disabled={updatingService === serviceKey}
@@ -1487,8 +1529,7 @@ export default function ServiceProcessingPage() {
                             toast.error('Không tìm thấy ID dịch vụ. Vui lòng làm mới trang.');
                             return;
                           }
-                          console.log('🔍 Updating service status:', { prescriptionServiceId: service.id });
-                          handleUpdateServiceStatus(service.id, 'COMPLETED', 'Hoàn thành dịch vụ');
+                          handleOpenResultsDialog(service, false);
                         }}
                         disabled={updatingService === serviceKey}
                         className="flex items-center gap-1 h-7 text-xs"
@@ -1505,11 +1546,6 @@ export default function ServiceProcessingPage() {
                         size="sm"
                         variant="outline"
                         onClick={() => {
-                          console.log('🔍 Opening results dialog for WAITING_RESULT service:', {
-                            prescriptionId: service.prescriptionId,
-                            serviceId: service.serviceId,
-                            status: service.status
-                          });
                           handleOpenResultsDialog(service, false);
                         }}
                         className="flex items-center gap-1 h-7 text-xs"
@@ -1521,11 +1557,6 @@ export default function ServiceProcessingPage() {
                         size="sm"
                         variant="outline"
                         onClick={() => {
-                          console.log('🔍 Opening reschedule dialog for WAITING_RESULT service:', {
-                            prescriptionId: service.prescriptionId,
-                            serviceId: service.serviceId,
-                            status: service.status
-                          });
                           handleOpenResultsDialog(service, true);
                         }}
                         className="flex items-center gap-1 h-7 text-xs border-orange-300 text-orange-700 hover:bg-orange-50"
@@ -1534,6 +1565,22 @@ export default function ServiceProcessingPage() {
                         Hẹn lại
                       </Button>
                     </div>
+                  )}
+
+                  {/* Button to create new prescription for this service */}
+                  {(service.status === 'NOT_STARTED' || service.status === 'WAITING' || service.status === 'SERVING' || service.status === 'PENDING' || service.status === 'WAITING_RESULT') && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setSelectedServiceForPrescription(service);
+                        setCreatePrescriptionDialogOpen(true);
+                      }}
+                      className="flex items-center gap-1 h-7 text-xs border-blue-300 text-blue-700 hover:bg-blue-50"
+                    >
+                      <FileText className="h-3 w-3" />
+                      Tạo phiếu chỉ định
+                    </Button>
                   )}
 
         </div>
@@ -1552,7 +1599,6 @@ export default function ServiceProcessingPage() {
                 <Button
                   size="sm"
                   onClick={() => {
-                    console.log(`▶️ Starting ${waitingServices.length} WAITING services for patient: ${patient.patientName}`);
                     onQuickStart(patient);
                   }}
                   disabled={patient.services.some(s => updatingService === getPrescriptionServiceId(s))}
@@ -1586,7 +1632,7 @@ export default function ServiceProcessingPage() {
   // };
 
   return (
-    <div className="container mx-auto px-8 py-6 space-y-6 bg-white">
+    <div className="container mx-auto px-8  py-6 space-y-6 bg-white">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -1614,9 +1660,9 @@ export default function ServiceProcessingPage() {
                         </Badge>
                       </div>
                       <div className="text-xs text-gray-500 mt-1">
-                        {formatUTCTime(ws.startTime)}
+                        {formatVNTime(ws.startTime)}
                         {' - '}
-                        {formatUTCTime(ws.endTime)}
+                        {formatVNTime(ws.endTime)}
                       </div>
                       {ws.status === 'APPROVED' && isOverdue(ws) && (
                         <div className="text-xs text-red-600 mt-1">Phiên làm việc đã quá hạn</div>
@@ -1680,7 +1726,7 @@ export default function ServiceProcessingPage() {
               <div>
                 <div className="text-sm text-gray-600">Thời gian</div>
                 <div className="font-medium">
-                  {formatUTCTime(workSession.startTime)} - {formatUTCTime(workSession.endTime)}
+                  {formatVNTime(workSession.startTime)} - {formatVNTime(workSession.endTime)}
                 </div>
               </div>
             </div>
@@ -1718,10 +1764,9 @@ export default function ServiceProcessingPage() {
               onClick={() => setIsQrScannerOpen(true)}
               variant="outline"
               className="flex items-center gap-2"
-              title="Quét QR code"
+              title=""
             >
               <QrCode className="h-4 w-4" />
-              Quét QR
             </Button>
             <Button
               onClick={() => handleScanPrescription()}
@@ -1798,12 +1843,6 @@ export default function ServiceProcessingPage() {
                       <Button
                         size="sm"
                                 onClick={() => {
-                                  console.log('🔍 Service object:', service);
-                                  console.log('🔍 Service ID:', service.id);
-                                  console.log('🔍 Prescription ID:', service.prescriptionId);
-                                  console.log('🔍 Service ID (nested):', service.serviceId);
-                                  const serviceId = getPrescriptionServiceId(service);
-                                  console.log('🔍 Generated Service ID:', serviceId);
                                   handleServiceAction(service, 'start');
                                 }}
                                 disabled={updatingService === getPrescriptionServiceId(service)}
@@ -1822,7 +1861,6 @@ export default function ServiceProcessingPage() {
                                     toast.error('Không tìm thấy ID dịch vụ. Vui lòng làm mới trang.');
                                     return;
                                   }
-                                  console.log('⏳ Updating status to WAITING_RESULT from prescription details:', { prescriptionServiceId: service.id });
                                   handleUpdateServiceStatus(service.id, 'WAITING_RESULT', 'Chờ kết quả');
                                 }}
                                 disabled={updatingService === getPrescriptionServiceId(service)}
@@ -1839,11 +1877,6 @@ export default function ServiceProcessingPage() {
                                   size="sm"
                                   variant="outline"
                                   onClick={() => {
-                                    console.log('🔍 Opening results dialog from prescription details:', {
-                                      prescriptionId: service.prescriptionId,
-                                      serviceId: service.serviceId,
-                                      status: service.status
-                                    });
                                     handleOpenResultsDialog(service, false);
                                   }}
                                   disabled={updatingService === getPrescriptionServiceId(service)}
@@ -1856,11 +1889,6 @@ export default function ServiceProcessingPage() {
                                   size="sm"
                                   variant="outline"
                                   onClick={() => {
-                                    console.log('🔍 Opening reschedule dialog from prescription details:', {
-                                      prescriptionId: service.prescriptionId,
-                                      serviceId: service.serviceId,
-                                      status: service.status
-                                    });
                                     handleOpenResultsDialog(service, true);
                                   }}
                                   disabled={updatingService === getPrescriptionServiceId(service)}
@@ -1870,6 +1898,23 @@ export default function ServiceProcessingPage() {
                                   Hẹn lại
                                 </Button>
                               </div>
+                            )}
+
+                            {/* Button to create new prescription for this service */}
+                            {(service.status === 'NOT_STARTED' || service.status === 'WAITING' || service.status === 'SERVING' || service.status === 'PENDING' || service.status === 'WAITING_RESULT') && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setSelectedServiceForPrescription(service);
+                                  setCreatePrescriptionDialogOpen(true);
+                                }}
+                                disabled={updatingService === getPrescriptionServiceId(service)}
+                                className="flex items-center gap-1 h-8 border-blue-300 text-blue-700 hover:bg-blue-50"
+                              >
+                                <FileText className="h-3 w-3" />
+                                Tạo phiếu chỉ định
+                              </Button>
                             )}
                           </>
                         );
@@ -1912,26 +1957,48 @@ export default function ServiceProcessingPage() {
               <Users className="h-5 w-5 text-blue-600" />
               Hàng chờ hôm nay {queue ? `(${queue.totalCount})` : ''}
             </CardTitle>
-            {queue && queue.patients.length > 0 && (
-              <Button
-                onClick={handleCallNextPatient}
-                disabled={callingNext}
-                className="flex items-center gap-2"
-                size="sm"
-              >
-                {callingNext ? (
-                  <>
-                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                    Đang gọi...
-                  </>
-                ) : (
-                  <>
-                    <PhoneCall className="h-4 w-4" />
-                    Gọi bệnh nhân tiếp theo
-                  </>
-                )}
-              </Button>
-            )}
+            {queue && queue.patients.length > 0 && (() => {
+              // Tính số lượng bệnh nhân trong hàng chờ thường (không phải WAITING_RESULT)
+              const normalPatients = queue.patients.filter(p => 
+                p.overallStatus !== 'WAITING_RESULT' && 
+                !p.services.some(s => s.status === 'WAITING_RESULT')
+              );
+              const hasNormalPatients = normalPatients.length > 0;
+              const firstNormalPatient = normalPatients[0];
+              const isFirstServing = firstNormalPatient?.overallStatus === 'SERVING';
+              
+              return (
+                <Button
+                  onClick={handleCallNextPatient}
+                  disabled={
+                    callingNext || 
+                    !hasNormalPatients ||
+                    isFirstServing
+                  }
+                  className="flex items-center gap-2"
+                  size="sm"
+                  title={
+                    !hasNormalPatients
+                      ? 'Không có bệnh nhân trong hàng chờ thường'
+                      : isFirstServing
+                      ? 'Bệnh nhân đầu tiên đang được phục vụ, không thể gọi bệnh nhân tiếp theo'
+                      : 'Gọi bệnh nhân tiếp theo'
+                  }
+                >
+                  {callingNext ? (
+                    <>
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                      Đang gọi...
+                    </>
+                  ) : (
+                    <>
+                      <PhoneCall className="h-4 w-4" />
+                      Gọi bệnh nhân tiếp theo
+                    </>
+                  )}
+                </Button>
+              );
+            })()}
           </div>
         </CardHeader>
         <CardContent>
@@ -1982,13 +2049,34 @@ export default function ServiceProcessingPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          const url = `/service-processing/patient-history/${p.patientProfileId}`;
+                          const params = new URLSearchParams();
+                          if (p.prescriptionCode) {
+                            params.set('prescriptionCode', p.prescriptionCode);
+                          }
+                          // Add from parameter to track navigation source
+                          params.set('from', 'service-processing');
+                          const queryString = params.toString();
+                          router.push(`${url}?${queryString}`);
+                        }}
+                        className="flex items-center gap-1 h-7 text-xs"
+                        title="Xem lịch sử khám bệnh"
+                      >
+                        <History className="h-3 w-3" />
+                        Lịch sử
+                      </Button>
                       <Badge variant="secondary" className="text-xs">
                         {p.overallStatus}
                       </Badge>
-                      {/* Skip button - only show for non-WAITING_RESULT patients */}
+                      {/* Skip button - only show for non-WAITING_RESULT patients and when there's more than 1 patient */}
                       {p.overallStatus !== 'WAITING_RESULT' && 
                        !p.services.some(s => s.status === 'WAITING_RESULT') &&
-                       p.services.length > 0 && (
+                       p.services.length > 0 && 
+                       queue && queue.totalCount > 1 && (
                         <Button
                           variant="outline"
                           size="sm"
@@ -1996,8 +2084,20 @@ export default function ServiceProcessingPage() {
                             const firstService = p.services[0];
                             handleSkipPatient(firstService.prescriptionId, firstService.serviceId);
                           }}
-                          disabled={skippingPatient === `${p.services[0].prescriptionId}-${p.services[0].serviceId}`}
+                          disabled={
+                            skippingPatient === `${p.services[0].prescriptionId}-${p.services[0].serviceId}` ||
+                            (queue && queue.totalCount <= 1) ||
+                            p.overallStatus === 'SERVING' ||
+                            p.services.some(s => s.status === 'SERVING')
+                          }
                           className="flex items-center gap-1 h-7 text-xs"
+                          title={
+                            p.overallStatus === 'SERVING' || p.services.some(s => s.status === 'SERVING')
+                              ? 'Không thể bỏ qua bệnh nhân đang được phục vụ'
+                              : queue && queue.totalCount <= 1
+                              ? 'Không thể bỏ qua vì đây là bệnh nhân duy nhất trong hàng chờ'
+                              : 'Bỏ qua bệnh nhân này'
+                          }
                         >
                           {skippingPatient === `${p.services[0].prescriptionId}-${p.services[0].serviceId}` ? (
                             <>
@@ -2024,7 +2124,7 @@ export default function ServiceProcessingPage() {
                   
                   {/* Action buttons for SERVING patients */}
                   {p.overallStatus === 'SERVING' && p.services.length > 0 && (
-                    <div className="mt-3 pt-3 border-t border-gray-200 flex gap-2">
+                    <div className="mt-3 pt-3 border-t border-gray-200 flex gap-2 flex-wrap">
                       {p.services
                         .filter(s => s.status === 'SERVING')
                         .map((service) => {
@@ -2038,11 +2138,7 @@ export default function ServiceProcessingPage() {
                                 size="sm"
                                 onClick={async () => {
                                   const idToUse = service.id || { prescriptionId: service.prescriptionId, serviceId: service.serviceId };
-                                  await handleUpdateServiceStatus(
-                                    idToUse,
-                                    'WAITING_RESULT',
-                                    'Chờ kết quả'
-                                  );
+                                  await handleUpdateServiceStatus(idToUse, 'WAITING_RESULT', 'Chờ kết quả');
                                 }}
                                 disabled={isUpdating}
                                 className="flex items-center gap-1 h-7 text-xs"
@@ -2062,12 +2158,50 @@ export default function ServiceProcessingPage() {
                               <Button
                                 size="sm"
                                 onClick={async () => {
-                                  const idToUse = service.id || { prescriptionId: service.prescriptionId, serviceId: service.serviceId };
-                                  await handleUpdateServiceStatus(
-                                    idToUse,
-                                    'COMPLETED',
-                                    'Hoàn thành dịch vụ'
+                                  // Find full service data from myServices or prescription
+                                  const fullService = myServices.find(s => 
+                                    s.prescriptionId === service.prescriptionId && 
+                                    s.serviceId === service.serviceId
+                                  ) || prescription?.services.find(s => 
+                                    s.serviceId === service.serviceId
                                   );
+                                  
+                                  if (fullService) {
+                                    handleOpenResultsDialog(fullService, false);
+                                  } else {
+                                    // If not found, create a minimal service object with queue data
+                                    const minimalService: ServiceWithPrescription = {
+                                      id: service.id || undefined,
+                                      prescriptionId: service.prescriptionId,
+                                      serviceId: service.serviceId,
+                                      service: {
+                                        id: service.serviceId,
+                                        serviceCode: '',
+                                        name: service.serviceName,
+                                        price: 0,
+                                        description: '',
+                                        timePerPatient: 0
+                                      },
+                                      status: service.status as ServiceStatus,
+                                      order: service.order || 1,
+                                      note: null,
+                                      startedAt: null,
+                                      completedAt: null,
+                                      results: [],
+                                      prescription: {
+                                        id: service.prescriptionId,
+                                        prescriptionCode: p.prescriptionCode,
+                                        status: '',
+                                        patientProfile: {
+                                          id: p.patientProfileId,
+                                          name: p.patientName,
+                                          dateOfBirth: '',
+                                          gender: 'OTHER'
+                                        }
+                                      }
+                                    };
+                                    handleOpenResultsDialog(minimalService, false);
+                                  }
                                 }}
                                 disabled={isUpdating}
                                 className="flex items-center gap-1 h-7 text-xs bg-green-600 hover:bg-green-700"
@@ -2083,6 +2217,62 @@ export default function ServiceProcessingPage() {
                                     Hoàn thành
                                   </>
                                 )}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={async () => {
+                                  // Find full service data from myServices or prescription
+                                  const fullService = myServices.find(s => 
+                                    s.prescriptionId === service.prescriptionId && 
+                                    s.serviceId === service.serviceId
+                                  ) || prescription?.services.find(s => 
+                                    s.serviceId === service.serviceId
+                                  );
+                                  
+                                  if (fullService) {
+                                    setSelectedServiceForPrescription(fullService);
+                                    setCreatePrescriptionDialogOpen(true);
+                                  } else {
+                                    // If not found, create a minimal service object with queue data
+                                    const minimalService: ServiceWithPrescription = {
+                                      id: service.id || undefined,
+                                      prescriptionId: service.prescriptionId,
+                                      serviceId: service.serviceId,
+                                      service: {
+                                        id: service.serviceId,
+                                        serviceCode: '',
+                                        name: service.serviceName,
+                                        price: 0,
+                                        description: '',
+                                        timePerPatient: 0
+                                      },
+                                      status: service.status as ServiceStatus,
+                                      order: service.order || 1,
+                                      note: null,
+                                      startedAt: null,
+                                      completedAt: null,
+                                      results: [],
+                                      prescription: {
+                                        id: service.prescriptionId,
+                                        prescriptionCode: p.prescriptionCode,
+                                        status: '',
+                                        patientProfile: {
+                                          id: p.patientProfileId,
+                                          name: p.patientName,
+                                          dateOfBirth: '',
+                                          gender: 'OTHER'
+                                        }
+                                      }
+                                    };
+                                    setSelectedServiceForPrescription(minimalService);
+                                    setCreatePrescriptionDialogOpen(true);
+                                  }
+                                }}
+                                className="flex items-center gap-1 h-7 text-xs border-blue-300 text-blue-700 hover:bg-blue-50"
+                              >
+                                <FileText className="h-3 w-3" />
+                                Tạo phiếu chỉ định
                               </Button>
                             </div>
                           );
@@ -2100,7 +2290,7 @@ export default function ServiceProcessingPage() {
                         if (waitingResultServices.length === 1) {
                           const service = waitingResultServices[0];
                           return (
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 flex-wrap">
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -2134,6 +2324,62 @@ export default function ServiceProcessingPage() {
                               >
                                 <Clock className="h-3 w-3" />
                                 Hẹn lại
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={async () => {
+                                  // Find full service data from myServices or prescription
+                                  const fullService = myServices.find(s => 
+                                    s.prescriptionId === service.prescriptionId && 
+                                    s.serviceId === service.serviceId
+                                  ) || prescription?.services.find(s => 
+                                    s.serviceId === service.serviceId
+                                  );
+                                  
+                                  if (fullService) {
+                                    setSelectedServiceForPrescription(fullService);
+                                    setCreatePrescriptionDialogOpen(true);
+                                  } else {
+                                    // If not found, create a minimal service object with queue data
+                                    const minimalService: ServiceWithPrescription = {
+                                      id: service.id || undefined,
+                                      prescriptionId: service.prescriptionId,
+                                      serviceId: service.serviceId,
+                                      service: {
+                                        id: service.serviceId,
+                                        serviceCode: '',
+                                        name: service.serviceName,
+                                        price: 0,
+                                        description: '',
+                                        timePerPatient: 0
+                                      },
+                                      status: service.status as ServiceStatus,
+                                      order: service.order || 1,
+                                      note: null,
+                                      startedAt: null,
+                                      completedAt: null,
+                                      results: [],
+                                      prescription: {
+                                        id: service.prescriptionId,
+                                        prescriptionCode: p.prescriptionCode,
+                                        status: '',
+                                        patientProfile: {
+                                          id: p.patientProfileId,
+                                          name: p.patientName,
+                                          dateOfBirth: '',
+                                          gender: 'OTHER'
+                                        }
+                                      }
+                                    };
+                                    setSelectedServiceForPrescription(minimalService);
+                                    setCreatePrescriptionDialogOpen(true);
+                                  }
+                                }}
+                                className="flex items-center gap-1 h-7 text-xs border-blue-300 text-blue-700 hover:bg-blue-50"
+                              >
+                                <FileText className="h-3 w-3" />
+                                Tạo phiếu chỉ định
                               </Button>
                             </div>
                           );
@@ -2174,7 +2420,7 @@ export default function ServiceProcessingPage() {
                                 ))}
                               </SelectContent>
                             </Select>
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 flex-wrap">
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -2224,6 +2470,70 @@ export default function ServiceProcessingPage() {
                               >
                                 <Clock className="h-3 w-3" />
                                 Hẹn lại
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  const selected = selectedPatientForResults?.patientProfileId === p.patientProfileId
+                                    ? selectedPatientForResults.services[0]
+                                    : null;
+                                  if (selected) {
+                                    // Find full service data from myServices or prescription
+                                    const fullService = myServices.find(s => 
+                                      s.prescriptionId === selected.prescriptionId && 
+                                      s.serviceId === selected.serviceId
+                                    ) || prescription?.services.find(s => 
+                                      s.serviceId === selected.serviceId
+                                    );
+                                    
+                                    if (fullService) {
+                                      setSelectedServiceForPrescription(fullService);
+                                      setCreatePrescriptionDialogOpen(true);
+                                    } else {
+                                      // If not found, create a minimal service object with queue data
+                                      const minimalService: ServiceWithPrescription = {
+                                        id: undefined,
+                                        prescriptionId: selected.prescriptionId,
+                                        serviceId: selected.serviceId,
+                                        service: {
+                                          id: selected.serviceId,
+                                          serviceCode: '',
+                                          name: selected.serviceName,
+                                          price: 0,
+                                          description: '',
+                                          timePerPatient: 0
+                                        },
+                                        status: selected.status as ServiceStatus,
+                                        order: selected.order || 1,
+                                        note: null,
+                                        startedAt: null,
+                                        completedAt: null,
+                                        results: [],
+                                        prescription: {
+                                          id: selected.prescriptionId,
+                                          prescriptionCode: p.prescriptionCode,
+                                          status: '',
+                                          patientProfile: {
+                                            id: p.patientProfileId,
+                                            name: p.patientName,
+                                            dateOfBirth: '',
+                                            gender: 'OTHER'
+                                          }
+                                        }
+                                      };
+                                      setSelectedServiceForPrescription(minimalService);
+                                      setCreatePrescriptionDialogOpen(true);
+                                    }
+                                  } else {
+                                    toast.error('Vui lòng chọn dịch vụ cần tạo phiếu chỉ định');
+                                  }
+                                }}
+                                disabled={selectedPatientForResults?.patientProfileId !== p.patientProfileId}
+                                className="flex items-center gap-1 h-7 text-xs border-blue-300 text-blue-700 hover:bg-blue-50"
+                              >
+                                <FileText className="h-3 w-3" />
+                                Tạo phiếu chỉ định
                               </Button>
                             </div>
                           </div>
@@ -2284,6 +2594,60 @@ export default function ServiceProcessingPage() {
           shouldReschedule={shouldReschedule}
         />
       )}
+
+      {/* Create Prescription Dialog */}
+      {selectedServiceForPrescription && (() => {
+        // Get patientProfileId from multiple sources
+        const serviceFromMyServices = myServices.find(s => 
+          s.id === selectedServiceForPrescription.id || 
+          (s.prescriptionId === selectedServiceForPrescription.prescriptionId && 
+           s.serviceId === selectedServiceForPrescription.serviceId)
+        );
+        
+        // Try to get from queue if not found in myServices
+        let resolvedPatientProfileId = serviceFromMyServices?.prescription?.patientProfile?.id || 
+                                       selectedServiceForPrescription.prescription?.patientProfile?.id ||
+                                       (prescription?.patientProfile?.id);
+        
+        // If still not found, try to get from queue
+        if (!resolvedPatientProfileId && queue) {
+          const queuePatient = queue.patients.find(p => 
+            p.services.some(s => 
+              s.prescriptionId === selectedServiceForPrescription.prescriptionId &&
+              s.serviceId === selectedServiceForPrescription.serviceId
+            )
+          );
+          if (queuePatient) {
+            resolvedPatientProfileId = queuePatient.patientProfileId;
+          }
+        }
+        
+        return (
+          <CreatePrescriptionDialog
+            open={createPrescriptionDialogOpen}
+            onOpenChange={(open) => {
+              setCreatePrescriptionDialogOpen(open);
+              if (!open) {
+                setSelectedServiceForPrescription(null);
+              }
+            }}
+            service={selectedServiceForPrescription}
+            patientProfileId={resolvedPatientProfileId || ''}
+            onSuccess={() => {
+              // Reload services after creating prescription
+              loadMyServices();
+              // Reload queue
+              serviceProcessingService.getWaitingQueue().then(setQueue).catch(console.error);
+              // Reload prescription if currently viewing one
+              if (prescription) {
+                serviceProcessingService.scanPrescription(prescription.prescriptionCode)
+                  .then(res => setPrescription(res.prescription))
+                  .catch(console.error);
+              }
+            }}
+          />
+        );
+      })()}
 
       {/* QR Scanner Dialog */}
       <Dialog open={isQrScannerOpen} onOpenChange={setIsQrScannerOpen}>

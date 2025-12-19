@@ -26,7 +26,9 @@ import {
   FileText,
   Eye,
   Upload,
-  Image as ImageIcon
+  Image as ImageIcon,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { 
@@ -73,6 +75,7 @@ export default function StaffManagementPage() {
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
 
   // Form states
+  const todayStr = new Date().toISOString().split('T')[0];
   const [createForm, setCreateForm] = useState<CreateStaffDto>({
     name: '',
     dateOfBirth: '',
@@ -205,6 +208,10 @@ export default function StaffManagementPage() {
     }
     if (!createForm.dateOfBirth) {
       toast.error('Vui lòng chọn ngày sinh');
+      return false;
+    }
+    if (new Date(createForm.dateOfBirth) > new Date(todayStr)) {
+      toast.error('Ngày sinh không được ở tương lai');
       return false;
     }
     if (!createForm.gender) {
@@ -346,6 +353,10 @@ export default function StaffManagementPage() {
     if (!selectedStaff) return;
 
     try {
+      if (editForm.dateOfBirth && new Date(editForm.dateOfBirth) > new Date(todayStr)) {
+        toast.error('Ngày sinh không được ở tương lai');
+        return;
+      }
       setIsLoading(true);
 
       // Upload avatar if changed
@@ -432,7 +443,7 @@ export default function StaffManagementPage() {
   const resetCreateForm = () => {
     setCreateForm({
       name: '',
-      dateOfBirth: '',
+      dateOfBirth: todayStr,
       gender: '',
       address: '',
       role: 'RECEPTIONIST',
@@ -599,9 +610,7 @@ export default function StaffManagementPage() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-semibold text-gray-900">Quản lý nhân viên</h2>
-          <p className="text-gray-600 mt-1">
-            Quản lý thông tin nhân viên phòng khám
-          </p>
+          
         </div>
         <Button onClick={() => {
           resetCreateForm();
@@ -792,7 +801,7 @@ export default function StaffManagementPage() {
                   disabled={page <= 1} 
                   onClick={() => setPage(p => p - 1)}
                 >
-                  Trước
+                  <ChevronLeft className="h-4 w-4" />
                 </Button>
                 <span className="px-4 text-sm text-gray-600">
                   Trang {page} / {totalPages} (Tổng: {total})
@@ -803,7 +812,7 @@ export default function StaffManagementPage() {
                   disabled={page >= totalPages} 
                   onClick={() => setPage(p => p + 1)}
                 >
-                  Sau
+                  <ChevronRight className="h-4 w-4" />
                 </Button>
               </div>
             </>
@@ -842,6 +851,7 @@ export default function StaffManagementPage() {
                     id="create-dateOfBirth"
                     type="date"
                     value={createForm.dateOfBirth}
+                    max={todayStr}
                     onChange={(e) => setCreateForm({ ...createForm, dateOfBirth: e.target.value })}
                     required
                   />
@@ -1231,6 +1241,7 @@ export default function StaffManagementPage() {
                   <Input
                     type="date"
                     value={editForm.dateOfBirth || ''}
+                    max={todayStr}
                     onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })}
                   />
                 </div>
